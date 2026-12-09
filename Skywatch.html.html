@@ -1,0 +1,1111 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Riverbank SkyWatch 3D</title>
+<meta name="description" content="Personal real-time 3D airspace explorer: live ADS-B aircraft over a satellite map with follow mode, cockpit views, altitude layers, winds aloft, history replay and alerts.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.css" rel="stylesheet">
+<style>
+/* VOICE: practical cockpit instrument; IDEA: Google Maps layer sheet + radar scope
+   PICTURE: the live map fills the screen; COLOUR: night-blue chrome, altitude ramp
+   TYPE: Inter; LAYOUT: top bar, right control rail, left altitude ruler, side/bottom panel, bottom timeline */
+:root{--bg:#0b1622;--panel:rgba(12,24,36,.94);--panel2:#132637;--ink:#e8f1f8;--mute:#8ea3b5;--line:rgba(255,255,255,.12);--acc:#2ec4ff;--ok:#3ddc84;--warn:#ffd23f;--bad:#ff7a59;--home:#ff4d6d;--sim:#ffd23f}
+:root[data-theme=light]{--bg:#eef3f7;--panel:rgba(255,255,255,.95);--panel2:#e7eef4;--ink:#0d2233;--mute:#56697a;--line:rgba(0,0,0,.12);--acc:#0077c8}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:14px/1.45 Inter,system-ui,sans-serif;overflow:hidden;-webkit-text-size-adjust:100%}
+button,select,input{font:inherit;color:var(--ink)}
+button,select{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:8px 12px;min-height:40px;cursor:pointer}
+button:hover{border-color:var(--acc)} button.on{background:var(--acc);color:#04121d;border-color:var(--acc);font-weight:600}
+button:disabled{opacity:.45;cursor:not-allowed}
+input[type=text],input[type=number],input[type=search],input[type=datetime-local],input[type=date]{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:8px 10px;min-height:40px;font-size:16px}
+input[type=range]{width:100%;accent-color:var(--acc)}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.tag{display:inline-block;font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:6px;letter-spacing:.02em;vertical-align:middle;white-space:nowrap}
+.t-live{background:#123d29;color:#6ff0a8}.t-int{background:#14324a;color:#8fd3ff}.t-stale,.t-delayed{background:#463a0c;color:#ffd862}.t-unav{background:#4a1d14;color:#ff9a80}
+.t-hist{background:#2e2350;color:#c4b2ff}.t-sim{background:var(--sim);color:#1d1600}.t-fc{background:#20324a;color:#a9c8ff}.t-obs{background:#123d29;color:#6ff0a8}.t-est{background:#3a2f1c;color:#ffcf8a}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+#map{position:fixed;inset:0}
+#lbl{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:2}
+.al{position:absolute;transform:translate(-50%,-135%);white-space:nowrap;font-size:11px;font-weight:600;padding:2px 6px;border-radius:6px;background:rgba(5,12,18,.72);color:#fff;border-left:3px solid var(--c,#fff);pointer-events:auto;cursor:pointer;will-change:left,top}
+.al small{font-weight:400;opacity:.85}.al.sel{outline:2px solid var(--acc);background:rgba(0,60,90,.85)}.al.stale{opacity:.6;border-left-style:dashed}.al.hist{background:rgba(40,25,80,.8)}.al.sim{background:rgba(90,70,0,.85)}
+#top{position:fixed;z-index:5;left:8px;right:8px;top:max(8px,env(safe-area-inset-top));display:flex;gap:6px;align-items:center;flex-wrap:wrap;pointer-events:none}
+#top>*{pointer-events:auto}
+.chip{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:6px 10px;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+#brand{font-weight:700;display:flex;align-items:center;gap:8px}
+#brand svg{flex:none}
+#count b{font-size:15px}
+#clock{font-variant-numeric:tabular-nums;font-size:12px;line-height:1.25}
+#search{width:170px}
+#modeSel{min-height:36px}
+@media(max-width:760px){#brand span,#clock{display:none}#search{width:120px}#top{gap:4px}}
+</style>
+<div id="map"></div>
+<div id="lbl"></div>
+<header id="top">
+  <div class="chip" id="brand"><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="none" stroke="#2ec4ff" stroke-width="1.6"/><circle cx="12" cy="12" r="5.5" fill="none" stroke="#2ec4ff" stroke-width="1.2" opacity=".6"/><path d="M12 12 L20 6" stroke="#3ddc84" stroke-width="2"/></svg><span>Riverbank SkyWatch 3D</span></div>
+  <div class="chip" id="count"><b id="cnt">0</b> aircraft</div>
+  <div class="chip" id="status"><span class="tag t-unav">CONNECTING</span> <span id="stTxt"></span></div>
+  <div class="chip" id="clock"></div>
+  <input id="search" type="search" placeholder="Search flight, reg, type" aria-label="Search aircraft" class="chip">
+  <select id="modeSel" class="chip" aria-label="Tracking mode">
+    <option value="home">Track around home</option>
+    <option value="aircraft">Follow selected aircraft</option>
+    <option value="device">Follow my device</option>
+    <option value="free">Free map navigation</option>
+  </select>
+</header>
+
+<style>
+#rail{position:fixed;z-index:5;right:8px;top:110px;display:flex;flex-direction:column;gap:6px}
+#rail button{width:46px;height:46px;padding:0;display:grid;place-items:center;background:var(--panel);backdrop-filter:blur(8px);font-size:12px;font-weight:600}
+#rail svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.8}
+#compassI{transition:transform .2s}
+@media(max-width:760px){#rail{top:auto;bottom:calc(46vh + 64px);gap:4px}#rail button{width:40px;height:40px}#bZin,#bZout,#bFull{display:none!important}}
+#followBar{position:fixed;z-index:5;left:50%;top:64px;transform:translateX(-50%);display:none;gap:6px;align-items:center;flex-wrap:wrap;justify-content:center}
+#followBar.on{display:flex}
+#ruler{position:fixed;z-index:4;left:8px;top:110px;bottom:120px;width:64px;padding:6px 4px}
+#ruler .bar{position:absolute;left:6px;top:24px;bottom:8px;width:10px;border-radius:5px;overflow:hidden;cursor:pointer}
+#ruler .seg{position:absolute;left:0;right:0}
+#ruler .tick{position:absolute;left:18px;font-size:9.5px;white-space:nowrap;transform:translateY(-50%);cursor:pointer;color:var(--ink)}
+#ruler .tick::before{content:"";display:inline-block;width:6px;height:2px;background:var(--c);margin-right:2px;vertical-align:middle}
+#ruler .ax{position:absolute;left:18px;font-size:9px;color:var(--mute);transform:translateY(-50%)}
+#ruler h4{margin:0;font-size:10px;color:var(--mute);font-weight:600}
+@media(max-width:760px){#ruler{top:100px;bottom:calc(46vh + 70px);width:44px}#ruler .tick span{display:none}}
+</style>
+<nav id="rail" aria-label="Map controls">
+  <button id="bLayers" title="Map types & layers" aria-label="Map types and layers"><svg viewBox="0 0 24 24"><path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 13 9 5 9-5"/></svg></button>
+  <button id="bZin" title="Zoom in" aria-label="Zoom in"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+  <button id="bZout" title="Zoom out" aria-label="Zoom out"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+  <button id="bCompass" title="Compass — tap for north up" aria-label="Reset to north up"><svg viewBox="0 0 24 24" id="compassI"><path d="M12 3 15 12H9Z" fill="#ff4d6d" stroke="none"/><path d="M12 21 9 12h6Z" fill="currentColor" stroke="none" opacity=".6"/></svg></button>
+  <button id="b3d" title="2D / 3D">3D</button>
+  <button id="bHome" title="Home" aria-label="Return home"><svg viewBox="0 0 24 24"><path d="M4 11 12 4l8 7v9h-5v-6H9v6H4Z"/></svg></button>
+  <button id="bGps" title="My location (GPS)" aria-label="My location"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
+  <button id="bFull" title="Full screen" aria-label="Full screen"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+  <button id="bCam" title="Camera modes" aria-label="Camera modes"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="13" height="10" rx="2"/><path d="m16 11 5-3v8l-5-3"/></svg></button>
+  <button id="bFollow" title="Follow selected aircraft live" aria-label="Follow selected aircraft"><svg viewBox="0 0 24 24"><path d="M12 2 9 9H3l5 4-2 8 6-4 6 4-2-8 5-4h-6Z"/></svg></button>
+</nav>
+<div id="followBar" class="chip"><span id="fbTxt"></span><button id="fbNorth">North up</button><button id="fbReturn">Return to follow</button><button id="fbStop">Stop</button></div>
+<div id="ruler" class="chip"><h4>ALT ft</h4><div class="bar" id="rBar"></div><div id="rTicks"></div></div>
+
+<style>
+#panel{position:fixed;z-index:6;right:62px;top:64px;bottom:96px;width:380px;display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--line);border-radius:16px;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);overflow:hidden}
+#panel.min{height:48px;bottom:auto}
+#tabs{display:flex;overflow-x:auto;border-bottom:1px solid var(--line);flex:none;scrollbar-width:none}
+#tabs button{flex:none;border:0;border-radius:0;background:none;min-height:46px;padding:6px 11px;font-size:13px}
+#tabs button.on{background:none;color:var(--acc);box-shadow:inset 0 -2px var(--acc)}
+.tab{display:none;overflow:auto;padding:12px 14px 20px;flex:1}.tab.on{display:block}
+h3{margin:14px 0 6px;font-size:12px;color:var(--mute);font-weight:600}h3:first-child{margin-top:2px}
+.row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:6px 0}
+.ck{display:flex;align-items:center;gap:8px;padding:5px 0;cursor:pointer}
+.ck input{width:18px;height:18px;accent-color:var(--acc);flex:none}
+.sw{width:12px;height:12px;border-radius:3px;display:inline-block;flex:none}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:6px 0}
+.kv dt{color:var(--mute)}.kv dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+.note{color:var(--mute);font-size:12px;margin:6px 0}
+.big{font-size:22px;font-weight:700;line-height:1.15}
+.fl{display:grid;grid-template-columns:1fr auto;gap:1px 8px;padding:8px 10px;border-radius:10px;cursor:pointer;border-left:3px solid var(--c);margin:2px 0}
+.fl:hover{background:var(--panel2)}.fl.sel{background:rgba(46,196,255,.14)}
+.fl b{font-size:14px}.fl span{color:var(--mute);font-size:12px}.fl .r{text-align:right;white-space:nowrap}
+.btns{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:6px;margin:8px 0}
+.hb{display:grid;grid-template-columns:70px 1fr 44px;gap:6px;align-items:center;font-size:12px;margin:2px 0}
+.hb i{display:block;height:10px;border-radius:3px;background:var(--acc)}
+.hb span:last-child{text-align:right;font-variant-numeric:tabular-nums}
+canvas.fig{width:100%;height:220px;display:block;background:var(--panel2);border-radius:10px}
+@media(max-width:760px){
+ #panel{left:0;right:0;top:auto;bottom:0;width:auto;height:46vh;border-radius:16px 16px 0 0;padding-bottom:env(safe-area-inset-bottom)}
+ #panel.min{height:48px;top:auto;bottom:0}
+}
+</style>
+<aside id="panel" aria-label="Panels">
+  <div id="tabs" role="tablist">
+    <button data-t="air" class="on">Aircraft</button><button data-t="alt">Altitude</button><button data-t="wx">Weather</button><button data-t="hist">History</button><button data-t="stats">Stats</button><button data-t="obs">Sky observer</button><button data-t="alerts">Alerts</button><button data-t="set">Settings</button><button id="bMin" aria-label="Collapse panel">▾</button>
+  </div>
+  <section class="tab on" id="t-air"><div id="selBox"></div><h3 id="listH">Aircraft</h3><div id="list"></div></section>
+  <section class="tab" id="t-alt"></section>
+  <section class="tab" id="t-wx"><p class="note">Loading weather…</p></section>
+  <section class="tab" id="t-hist"></section>
+  <section class="tab" id="t-stats"><p class="note">Load a time range in History to see statistics.</p></section>
+  <section class="tab" id="t-obs"></section>
+  <section class="tab" id="t-alerts"></section>
+  <section class="tab" id="t-set"></section>
+</aside>
+
+<style>
+#pb{position:fixed;z-index:5;left:80px;right:460px;bottom:max(10px,env(safe-area-inset-bottom));display:flex;gap:6px;align-items:center;padding:8px}
+#pb input[type=range]{flex:1;min-width:80px}
+#pbTime{font-variant-numeric:tabular-nums;white-space:nowrap;font-size:12px;min-width:92px;text-align:center}
+#pb button,#pb select{min-height:38px;padding:6px 9px}
+@media(max-width:1100px){#pb{right:62px}}
+@media(max-width:760px){#pb{left:6px;right:6px;bottom:calc(46vh + 6px)}#pb .hm{display:none}body.pmin #pb{bottom:56px}body.pmin #rail{bottom:110px}}
+#eyeHud{position:fixed;z-index:5;left:50%;transform:translateX(-50%);bottom:76px;display:none;flex-direction:column;gap:6px;align-items:center;max-width:min(760px,96vw)}
+#eyeHud.on{display:flex}
+#eyeHud .data{display:flex;gap:14px;flex-wrap:wrap;justify-content:center;font-variant-numeric:tabular-nums}
+#eyeHud .data div small{display:block;color:var(--mute);font-size:10.5px}#eyeHud .data b{font-size:16px}
+#eyeHud .modes{display:flex;gap:4px;flex-wrap:wrap;justify-content:center}
+#eyeHud .modes button{min-height:36px;padding:5px 10px}
+#ground{position:fixed;z-index:5;left:80px;top:110px;width:290px;display:none;font-size:12.5px}
+#ground.on{display:block}
+#ground .kv{grid-template-columns:auto minmax(0,1fr)}#ground .kv dd{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:760px){body.eye #pb{display:none}#ground .kv,#ground .note{display:none}#ground .ph{display:inline!important}#ground{right:54px;width:auto}}
+@media(min-width:761px){#eyeHud{left:calc(50% - 220px)}}
+@media(max-width:760px){#eyeHud{left:6px;right:6px;transform:none;max-width:none;bottom:calc(46vh + 60px);padding:6px}#eyeHud .note{display:none}#eyeHud .data{gap:8px}#eyeHud .data b{font-size:13px}body.pmin #eyeHud{bottom:104px}#ground{left:54px;top:100px;width:220px;font-size:11.5px}}
+#toasts{position:fixed;z-index:9;left:50%;top:70px;transform:translateX(-50%);display:flex;flex-direction:column;gap:6px;pointer-events:none}
+.toast{pointer-events:auto;background:var(--panel);border:1px solid var(--acc);border-radius:12px;padding:8px 12px;box-shadow:0 6px 24px rgba(0,0,0,.4);max-width:90vw}
+</style>
+<div id="pb" class="chip">
+  <button id="pbLive" class="on" title="Return to live">● LIVE</button>
+  <button id="pbBack" title="Back 5 minutes" class="hm">⏪</button>
+  <button id="pbPlay" title="Play / pause" aria-label="Play">▶</button>
+  <button id="pbFwd" title="Forward 5 minutes" class="hm">⏩</button>
+  <input type="range" id="pbScrub" min="0" max="1000" value="1000" aria-label="Playback timeline">
+  <span id="pbTime">Live</span>
+  <select id="pbSpeed" aria-label="Playback speed"><option value="1">1×</option><option value="10">10×</option><option value="60" selected>60×</option><option value="300">300×</option><option value="1800">1800×</option></select>
+  <input type="date" id="pbDate" class="hm" aria-label="Playback date">
+</div>
+<div id="ground" class="chip"></div>
+<div id="eyeHud" class="chip">
+  <div class="modes" id="eyeModes"></div>
+  <div class="data" id="eyeData"></div>
+  <div id="cineCtl" class="row" style="display:none;margin:0"><label>Angle <input type="range" id="cineA" min="0" max="359" value="200" style="width:110px"></label><label>Height <input type="range" id="cineE" min="3" max="70" value="18" style="width:90px"></label><label class="ck"><input type="checkbox" id="cineAuto" checked> Orbit</label></div>
+  <div class="note" style="margin:0">Simulated reconstruction from reported position, altitude and heading — not a camera feed. Drag to look around · Esc to exit.</div>
+</div>
+<div id="toasts" aria-live="polite"></div>
+
+<style>
+#sheet{position:fixed;inset:0;z-index:20;display:none;background:rgba(0,0,0,.45)}
+#sheet.on{display:block}
+#sheet .box{position:absolute;right:62px;top:64px;width:min(520px,calc(100vw - 16px));max-height:calc(100vh - 80px);overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:16px}
+@media(max-width:760px){#sheet .box{left:0;right:0;top:auto;bottom:0;width:auto;max-height:80vh;border-radius:18px 18px 0 0;padding-bottom:calc(16px + env(safe-area-inset-bottom))}}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:10px;margin:8px 0 14px}
+.tile{display:flex;flex-direction:column;align-items:center;gap:5px;padding:6px;border-radius:14px;border:2px solid transparent;background:none;min-height:0;font-size:12.5px;font-weight:600;text-align:center}
+.tile .th{width:100%;aspect-ratio:1.25;border-radius:10px;border:1px solid var(--line)}
+.tile.on{border-color:var(--acc);background:none;color:var(--acc)}
+.tile.na{opacity:.5;cursor:not-allowed}
+.tile small{font-weight:400;color:var(--mute);font-size:10.5px;line-height:1.2}
+.opr{display:grid;grid-template-columns:120px 1fr 38px;gap:8px;align-items:center;font-size:12.5px;margin:4px 0}
+</style>
+<div id="sheet" role="dialog" aria-label="Map type and layers"><div class="box">
+  <div class="row" style="justify-content:space-between;margin:0"><b style="font-size:17px">Map type</b><button id="sheetX" aria-label="Close">✕</button></div>
+  <div class="tiles" id="baseTiles"></div>
+  <b style="font-size:17px">Map details</b>
+  <div class="tiles" id="ovTiles"></div>
+  <b style="font-size:15px">Opacity</b>
+  <div id="opRows"></div>
+  <p class="note">Satellite maps show real geography from recent imagery — not live video of the ground. Tiles marked “needs key” are not connected in this build (see README).</p>
+</div></div>
+
+<div id="camMenu" class="chip" style="position:fixed;z-index:21;right:62px;top:110px;display:none;width:290px;max-height:70vh;overflow:auto"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.js"></script>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>
+<script type="module">
+import * as THREE from 'three';
+{
+const ML=window.maplibregl;
+// ================= utilities =================
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const store={get(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch{return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}};
+const rad=d=>d*Math.PI/180,deg=r=>r*180/Math.PI,clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const RE=6371.0088;
+function distKm(la1,lo1,la2,lo2){const a=Math.sin(rad(la2-la1)/2)**2+Math.cos(rad(la1))*Math.cos(rad(la2))*Math.sin(rad(lo2-lo1)/2)**2;return 2*RE*Math.asin(Math.min(1,Math.sqrt(a)))}
+function brgDeg(la1,lo1,la2,lo2){const y=Math.sin(rad(lo2-lo1))*Math.cos(rad(la2)),x=Math.cos(rad(la1))*Math.sin(rad(la2))-Math.sin(rad(la1))*Math.cos(rad(la2))*Math.cos(rad(lo2-lo1));return(deg(Math.atan2(y,x))+360)%360}
+function dest(la,lo,b,km){const d=km/RE,t=rad(b),p1=rad(la),l1=rad(lo);const p2=Math.asin(Math.sin(p1)*Math.cos(d)+Math.cos(p1)*Math.sin(d)*Math.cos(t));const l2=l1+Math.atan2(Math.sin(t)*Math.sin(d)*Math.cos(p1),Math.cos(d)-Math.sin(p1)*Math.sin(p2));return[deg(p2),((deg(l2)+540)%360)-180]}
+const ftM=f=>f*0.3048, mFt=m=>m/0.3048;
+const n0=v=>Math.round(v).toLocaleString();
+const cmp=d=>['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'][Math.round((((d%360)+360)%360)/22.5)%16];
+const tStr=t=>new Date(t).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
+const dtStr=t=>new Date(t).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
+const ymd=d=>{const x=new Date(d);return x.getFullYear()+'-'+String(x.getMonth()+1).padStart(2,'0')+'-'+String(x.getDate()).padStart(2,'0')};
+const TAG={LIVE:'t-live',INTERPOLATED:'t-int',STALE:'t-stale',DELAYED:'t-delayed',UNAVAILABLE:'t-unav',HISTORICAL:'t-hist',SIMULATED:'t-sim',FORECAST:'t-fc',MODEL:'t-fc',OBSERVED:'t-obs',ESTIMATED:'t-est',DERIVED:'t-est',CONNECTING:'t-unav',LOST:'t-unav'};
+const tag=s=>`<span class="tag ${TAG[s]||'t-fc'}">${esc(s)}</span>`;
+function toast(msg){const d=document.createElement('div');d.className='toast';d.textContent=msg;$('toasts').appendChild(d);setTimeout(()=>d.remove(),7000)}
+async function getJSON(url,opt={},ms=9000){const c=new AbortController();const t=setTimeout(()=>c.abort(),ms);try{const r=await fetch(url,{...opt,signal:c.signal});if(!r.ok)throw new Error('HTTP '+r.status);return await r.json()}finally{clearTimeout(t)}}
+
+// ================= configuration =================
+const DEFAULT_HOME={lat:46.2382,lon:-63.1311,elev:10,src:'Default: downtown Charlottetown — not your home yet',unset:true};
+let HOME=store.get('sw-home',DEFAULT_HOME);
+const BANDS=[
+ {id:'gnd',lo:-1,hi:-1,name:'On the ground',col:'#9aa4ad'},
+ {id:'b0',lo:0,hi:1000,name:'Ground–1,000 ft',col:'#ffd166'},{id:'b1',lo:1000,hi:5000,name:'1,000–5,000 ft',col:'#ffa94d'},
+ {id:'b2',lo:5000,hi:10000,name:'5,000–10,000 ft',col:'#ff7043'},{id:'b3',lo:10000,hi:15000,name:'10,000–15,000 ft',col:'#f0507a'},
+ {id:'b4',lo:15000,hi:20000,name:'15,000–20,000 ft',col:'#d64bb8'},{id:'b5',lo:20000,hi:25000,name:'20,000–25,000 ft',col:'#a35bf0'},
+ {id:'b6',lo:25000,hi:30000,name:'25,000–30,000 ft',col:'#7b6cff'},{id:'b7',lo:30000,hi:35000,name:'30,000–35,000 ft',col:'#4d8dff'},
+ {id:'b8',lo:35000,hi:40000,name:'35,000–40,000 ft',col:'#2fb8ff'},{id:'b9',lo:40000,hi:45000,name:'40,000–45,000 ft',col:'#2fe0d2'},
+ {id:'b10',lo:45000,hi:1e9,name:'Above 45,000 ft',col:'#7cf29a'}];
+const bandOf=(ft,gnd)=>gnd?BANDS[0]:BANDS.find(b=>b.id!=='gnd'&&ft<b.hi)||BANDS[11];
+const spdCol=k=>k<250?'#9fe8ff':k<450?'#7bd88f':k<650?'#ffd166':k<850?'#ff8c42':'#ff4d8d';
+const AIRLINES={ACA:'Air Canada',JZA:'Air Canada Jazz',ROU:'Air Canada Rouge',WJA:'WestJet',WEN:'WestJet Encore',POE:'Porter Airlines',FLE:'Flair Airlines',TSC:'Air Transat',SWG:'Sunwing',PVL:'PAL Airlines',MAL:'Morningstar Air Express',CJT:'Cargojet',FDX:'FedEx',UPS:'UPS',DAL:'Delta',UAL:'United',AAL:'American',JBU:'JetBlue',NKS:'Spirit',ASA:'Alaska',BAW:'British Airways',VIR:'Virgin Atlantic',DLH:'Lufthansa',AFR:'Air France',KLM:'KLM',IBE:'Iberia',EIN:'Aer Lingus',ICE:'Icelandair',SAS:'SAS',SWR:'Swiss',TAP:'TAP Air Portugal',UAE:'Emirates',QTR:'Qatar Airways',THY:'Turkish Airlines',ETD:'Etihad',FIN:'Finnair',LOT:'LOT Polish',AUA:'Austrian',BEL:'Brussels Airlines',ITY:'ITA Airways',EWG:'Eurowings',CFC:'Canadian Forces',RCH:'US Air Force (Reach)',CGL:'Canadian Coast Guard',ABX:'ABX Air',GTI:'Atlas Air',CLX:'Cargolux',ETH:'Ethiopian',ELY:'El Al',PLAY:'PLAY',FPY:'PLAY',NOZ:'Norwegian',RYR:'Ryanair',EZY:'easyJet',SVA:'Saudia',PAL:'Philippine Airlines',CPA:'Cathay Pacific',KAL:'Korean Air',AAR:'Asiana',ANA:'All Nippon',JAL:'Japan Airlines'};
+const AIRPORTS=[['CYYG','Charlottetown',46.290,-63.121],['CYSU','Summerside',46.441,-63.834],['CYQM','Moncton',46.112,-64.679],['CYHZ','Halifax Stanfield',44.881,-63.509],['CYFC','Fredericton',45.869,-66.537],['CYSJ','Saint John',45.316,-65.890],['CYQY','Sydney NS',46.161,-60.048],['CYGR','Îles-de-la-Madeleine',47.425,-61.778],['CYCH','Miramichi',47.008,-65.449],['CZBF','Bathurst',47.630,-65.739],['CYQI','Yarmouth',43.827,-66.088],['CYAW','Shearwater',44.640,-63.499],['CYZX','Greenwood',44.984,-64.917],['CYQX','Gander',48.937,-54.568],['CYYT',"St. John's",47.619,-52.752],['CYDF','Deer Lake',49.211,-57.391],['CYJT','Stephenville',48.544,-58.550],['CYYR','Goose Bay',53.319,-60.426],['CYGP','Gaspé',48.775,-64.479],['CYZV','Sept-Îles',50.223,-66.266],['CYQB','Québec City',46.791,-71.393],['CYUL','Montréal',45.470,-73.741],['KBGR','Bangor',44.807,-68.828],['KPWM','Portland ME',43.646,-70.309],['KBOS','Boston Logan',42.364,-71.005],['CYYZ','Toronto Pearson',43.677,-79.631]];
+const RADII=[5,10,15,30,50,100,250,0];
+const S=Object.assign({radius:30,base:'sat',baseOp:1,theme:'dark',dim3:true,
+ ov:{places:true,roads:false,roadnames:false,bld:true,bld3d:true,runways:true,airports:true,hill:false,terrain:true,radar:false,snow:false,lightning:false,fires:false,winds:false,jet:false,particles:true,clouds:true,trails:true,heat:false,rings:true,drops:true,predict:true},
+ op:{radar:.75,snow:.75,lightning:.9,fires:1,hill:.45,clouds:.6},
+ bands:Object.fromEntries(BANDS.map(b=>[b.id,true])),altMin:0,altMax:60000,exag:3,trueScale:false,trailBy:'alt',trailMin:20,ms:1,labels:true,ground:false,
+ headingUp:false,record:true,retention:90,wxLevel:250,poll:5,sim:false,xsAxis:'ew',
+ alerts:{enter:false,overhead:true,low:true,heli:true,airlines:'',types:'',high:false,highN:15,favs:true,notify:false},favs:[]},store.get('sw-settings',{}));
+for(const k of ['ov','op','bands','alerts'])S[k]=Object.assign({}, {ov:{places:true,roads:false,roadnames:false,bld:true,bld3d:true,runways:true,airports:true,hill:false,terrain:true,radar:false,snow:false,lightning:false,fires:false,winds:false,jet:false,particles:true,clouds:true,trails:true,heat:false,rings:true,drops:true,predict:true},op:{radar:.75,snow:.75,lightning:.9,fires:1,hill:.45,clouds:.6},bands:Object.fromEntries(BANDS.map(b=>[b.id,true])),alerts:{enter:false,overhead:true,low:true,heli:true,airlines:'',types:'',high:false,highN:15,favs:true,notify:false}}[k],S[k]);
+const save=()=>store.set('sw-settings',S);
+document.documentElement.dataset.theme=S.theme;
+
+// ================= map: base maps & overlays =================
+const ESRI=n=>`https://server.arcgisonline.com/ArcGIS/rest/services/${n}/MapServer/tile/{z}/{y}/{x}`;
+const CARTO=s=>`https://basemaps.cartocdn.com/rastertiles/${s}/{z}/{x}/{y}@2x.png`;
+const A_ESRI='Imagery © Esri, Maxar, Earthstar Geographics',A_CARTO='© OpenStreetMap contributors © CARTO',A_ESRIREF='Labels © Esri';
+const BASES={
+ std:{name:'Default',th:'linear-gradient(135deg,#cfe8f5 0 40%,#f3efe6 40%)',L:[{u:CARTO('voyager'),a:A_CARTO,max:20}]},
+ sat:{name:'Satellite',th:'linear-gradient(135deg,#3d5a3a,#6b7f4b 50%,#2d4b63)',L:[{u:ESRI('World_Imagery'),a:A_ESRI,max:19}]},
+ hyb:{name:'Hybrid',th:'linear-gradient(135deg,#3d5a3a,#6b7f4b 50%,#2d4b63),linear-gradient(#fff,#fff)',L:[{u:ESRI('World_Imagery'),a:A_ESRI,max:19},{u:ESRI('Reference/World_Transportation'),a:A_ESRIREF,max:19},{u:ESRI('Reference/World_Boundaries_and_Places'),a:A_ESRIREF,max:19}]},
+ ter:{name:'Terrain',th:'linear-gradient(135deg,#c9d3b8,#a7b38f 60%,#e4e0cf)',L:[{u:ESRI('World_Terrain_Base'),a:'Terrain © Esri',max:13}],hill:true},
+ earth:{name:'3D Earth',th:'radial-gradient(circle at 40% 35%,#7fb3d9,#2d5f86 60%,#10263a)',L:[{u:ESRI('World_Imagery'),a:A_ESRI,max:19}],earth:true},
+ night:{name:'Night',th:'linear-gradient(135deg,#1b2433,#2c3a52)',L:[{u:CARTO('dark_all'),a:A_CARTO,max:20}]},
+ radar:{name:'Aviation radar',th:'radial-gradient(circle,#0b3 0 2px,#032 3px,#021 60%)',L:[{u:CARTO('dark_nolabels'),a:A_CARTO,max:20,op:.35}],bg:'#03140b'},
+ topo:{name:'Topographic',th:'repeating-radial-gradient(circle at 30% 60%,#e8e2cf 0 6px,#d7cfb3 7px 8px)',L:[{u:ESRI('World_Topo_Map'),a:'© Esri',max:19}]},
+ photo3d:{name:'Photorealistic 3D',th:'linear-gradient(135deg,#555,#999)',na:'Needs Google Map Tiles API key + 3D Tiles renderer'}};
+const WMS=l=>`https://geo.weather.gc.ca/geomet?service=WMS&version=1.3.0&request=GetMap&layers=${l}&styles=&format=image/png&transparent=true&crs=EPSG:3857&bbox={bbox-epsg-3857}&width=256&height=256`;
+const RASTER_OV={
+ radar:{name:'Rain radar',u:WMS('RADAR_1KM_RRAI'),a:'Radar © ECCC MSC GeoMet',kind:'OBSERVED'},
+ snow:{name:'Snow radar',u:WMS('RADAR_1KM_RSNO'),a:'Radar © ECCC MSC GeoMet',kind:'OBSERVED'},
+ lightning:{name:'Lightning',u:WMS('Lightning_2.5km_Density'),a:'Lightning © ECCC MSC GeoMet',kind:'OBSERVED'},
+ fires:{name:'Wildfires',u:'https://cwfis.cfs.nrcan.gc.ca/geoserver/public/wms?service=WMS&version=1.1.1&request=GetMap&layers=public:activefires_current&styles=&format=image/png&transparent=true&srs=EPSG:3857&bbox={bbox-epsg-3857}&width=256&height=256',a:'Fire hotspots © NRCan CWFIS',kind:'OBSERVED'}};
+const OVST={};// overlay tile status
+const empty={type:'FeatureCollection',features:[]};
+const TERR='https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
+const nm=['coalesce',['get','name:en'],['get','name_en'],['get','name']];
+const style={version:8,glyphs:'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
+ sky:{'sky-color':'#5c9bd6','horizon-color':'#cfe3f5','fog-color':'#dbe9f5','sky-horizon-blend':.55,'horizon-fog-blend':.6,'fog-ground-blend':.85,'atmosphere-blend':0},
+ sources:{
+  ofm:{type:'vector',url:'https://tiles.openfreemap.org/planet',attribution:'OpenFreeMap © OpenMapTiles © OpenStreetMap contributors'},
+  dem:{type:'raster-dem',tiles:[TERR],encoding:'terrarium',tileSize:256,maxzoom:14,attribution:'Terrain: AWS Terrain Tiles (Mapzen)'},
+  demh:{type:'raster-dem',tiles:[TERR],encoding:'terrarium',tileSize:256,maxzoom:14},
+  rings:{type:'geojson',data:empty},home:{type:'geojson',data:empty},apts:{type:'geojson',data:empty},heat:{type:'geojson',data:empty},winds:{type:'geojson',data:empty}},
+ layers:[
+  {id:'bg',type:'background',paint:{'background-color':'#0d1b26'}},
+  {id:'base-anchor',type:'background',paint:{'background-opacity':0}},
+  {id:'hill',type:'hillshade',source:'demh',layout:{visibility:'none'},paint:{'hillshade-exaggeration':.45,'hillshade-shadow-color':'#28323a'}},
+  {id:'ov-anchor',type:'background',paint:{'background-opacity':0}},
+  {id:'roads',type:'line',source:'ofm','source-layer':'transportation',filter:['match',['get','class'],['motorway','trunk','primary','secondary','tertiary','minor'],true,false],layout:{visibility:'none','line-cap':'round','line-join':'round'},paint:{'line-color':['match',['get','class'],['motorway','trunk'],'#ffb347','primary','#ffd27a','#f4f1e8'],'line-width':['interpolate',['linear'],['zoom'],8,['match',['get','class'],['motorway','trunk','primary'],1.4,.4],16,['match',['get','class'],['motorway','trunk','primary'],7,3]],'line-opacity':.85}},
+  {id:'runways-f',type:'fill',source:'ofm','source-layer':'aeroway',filter:['all',['==',['geometry-type'],'Polygon'],['match',['get','class'],['runway'],true,false]],paint:{'fill-color':'#c9d2da','fill-opacity':.85}},
+  {id:'runways',type:'line',source:'ofm','source-layer':'aeroway',filter:['all',['==',['geometry-type'],'LineString'],['match',['get','class'],['runway','taxiway'],true,false]],paint:{'line-color':['match',['get','class'],'runway','#e6edf2','#ffd166'],'line-width':['interpolate',['exponential',2],['zoom'],10,['match',['get','class'],'runway',1.5,.3],16,['match',['get','class'],'runway',30,6]]}},
+  {id:'bld',type:'fill',source:'ofm','source-layer':'building',minzoom:13,paint:{'fill-color':'#d8cfc4','fill-opacity':.7}},
+  {id:'bld3d',type:'fill-extrusion',source:'ofm','source-layer':'building',minzoom:13,paint:{'fill-extrusion-color':'#e4ddd3','fill-extrusion-height':['coalesce',['get','render_height'],6],'fill-extrusion-base':['coalesce',['get','render_min_height'],0],'fill-extrusion-opacity':.85}},
+  {id:'heat',type:'heatmap',source:'heat',layout:{visibility:'none'},paint:{'heatmap-radius':['interpolate',['linear'],['zoom'],6,6,12,22],'heatmap-intensity':['interpolate',['linear'],['zoom'],6,.6,12,1.4],'heatmap-opacity':.8,'heatmap-color':['interpolate',['linear'],['heatmap-density'],0,'rgba(0,0,0,0)',.15,'#2b5cff',.4,'#2fe0d2',.65,'#ffd166',.9,'#ff4d6d']}},
+  {id:'rings',type:'line',source:'rings',filter:['==',['geometry-type'],'LineString'],paint:{'line-color':['get','c'],'line-width':['get','w'],'line-dasharray':[3,2],'line-opacity':.9}},
+  {id:'rings-l',type:'symbol',source:'rings',filter:['==',['geometry-type'],'Point'],layout:{'text-field':['get','t'],'text-font':['Noto Sans Regular'],'text-size':12},paint:{'text-color':'#fff','text-halo-color':'#000','text-halo-width':1.4}},
+  {id:'winds',type:'symbol',source:'winds',layout:{visibility:'none','icon-image':'arrow','icon-size':['interpolate',['linear'],['get','s'],0,.45,250,1.1],'icon-rotate':['get','r'],'icon-rotation-alignment':'map','icon-allow-overlap':true,'text-field':['get','t'],'text-font':['Noto Sans Regular'],'text-size':11,'text-offset':[0,1.6],'text-allow-overlap':false},paint:{'icon-color':['get','c'],'text-color':'#fff','text-halo-color':'#000','text-halo-width':1.2}},
+  {id:'places',type:'symbol',source:'ofm','source-layer':'place',filter:['match',['get','class'],['city','town','village','hamlet','suburb','island'],true,false],layout:{'text-field':nm,'text-font':['Noto Sans Regular'],'text-size':['match',['get','class'],'city',16,'town',14,'village',12.5,11.5],'text-padding':4},paint:{'text-color':'#fff','text-halo-color':'#0b1622','text-halo-width':1.6}},
+  {id:'roadnames',type:'symbol',source:'ofm','source-layer':'transportation_name',layout:{visibility:'none','symbol-placement':'line','text-field':['coalesce',['get','ref'],nm],'text-font':['Noto Sans Regular'],'text-size':11},paint:{'text-color':'#fff7d6','text-halo-color':'#3a2b00','text-halo-width':1.4}},
+  {id:'apts',type:'circle',source:'apts',paint:{'circle-radius':5,'circle-color':'#2ec4ff','circle-stroke-color':'#fff','circle-stroke-width':1.5}},
+  {id:'apts-l',type:'symbol',source:'apts',layout:{'text-field':['get','t'],'text-font':['Noto Sans Regular'],'text-size':11.5,'text-offset':[0,1.2],'text-anchor':'top'},paint:{'text-color':'#bfe9ff','text-halo-color':'#00131f','text-halo-width':1.4}},
+  {id:'home',type:'circle',source:'home',paint:{'circle-radius':8,'circle-color':'#ff4d6d','circle-stroke-color':'#fff','circle-stroke-width':2.5}},
+  {id:'home-l',type:'symbol',source:'home',layout:{'text-field':'Home','text-font':['Noto Sans Regular'],'text-size':12.5,'text-offset':[0,1.3],'text-anchor':'top'},paint:{'text-color':'#fff','text-halo-color':'#5a0016','text-halo-width':1.6}}]};
+const map=new ML.Map({container:'map',style,center:[HOME.lon,HOME.lat],zoom:9.2,pitch:55,bearing:-12,maxPitch:85,maxZoom:23,attributionControl:{compact:true},canvasContextAttributes:{antialias:true}});
+window.__map=map;
+let mapReady=false;
+const baseLayerIds=[];
+function setBase(id){
+ const B=BASES[id];if(!B||B.na)return;
+ for(const l of baseLayerIds.splice(0)){if(map.getLayer(l))map.removeLayer(l);if(map.getSource(l))map.removeSource(l)}
+ B.L.forEach((d,i)=>{const sid='base'+i+'-'+id;map.addSource(sid,{type:'raster',tiles:[d.u],tileSize:256,maxzoom:d.max||19,attribution:d.a});
+  map.addLayer({id:sid,type:'raster',source:sid,paint:{'raster-opacity':(d.op??1)*S.baseOp,'raster-fade-duration':150}},'base-anchor');baseLayerIds.push(sid)});
+ map.setPaintProperty('bg','background-color',B.bg||(S.theme==='light'?'#dfe8ef':'#0d1b26'));
+ S.base=id;save();
+ applyOverlays();
+ if(B.earth){S.ov.terrain=true;S.ov.bld3d=true;applyOverlays();map.easeTo({pitch:68,duration:900})}
+}
+function setVis(id,on){if(map.getLayer(id))map.setLayoutProperty(id,'visibility',on?'visible':'none')}
+function applyOverlays(){
+ if(!mapReady)return;const o=S.ov;
+ setVis('hill',o.hill||!!BASES[S.base]?.hill);map.setPaintProperty('hill','hillshade-exaggeration',S.op.hill);
+ setVis('roads',o.roads);setVis('roadnames',o.roadnames);setVis('places',o.places);
+ setVis('bld',o.bld&&!o.bld3d);setVis('bld3d',o.bld&&o.bld3d);setVis('runways',o.runways);setVis('runways-f',o.runways);
+ setVis('apts',o.airports);setVis('apts-l',o.airports);setVis('rings',o.rings);setVis('rings-l',o.rings);
+ setVis('heat',o.heat);setVis('winds',o.winds||o.jet);
+ map.setTerrain(o.terrain?{source:'dem',exaggeration:1}:null);
+ for(const k in RASTER_OV){const sid='ov-'+k,R=RASTER_OV[k];
+  if(o[k]&&!map.getSource(sid)){OVST[k]='LOADING';map.addSource(sid,{type:'raster',tiles:[R.u],tileSize:256,attribution:R.a});map.addLayer({id:sid,type:'raster',source:sid,paint:{'raster-opacity':S.op[k]??.8}},'ov-anchor')}
+  if(!o[k]&&map.getSource(sid)){map.removeLayer(sid);map.removeSource(sid);delete OVST[k]}
+  if(o[k]&&map.getLayer(sid))map.setPaintProperty(sid,'raster-opacity',S.op[k]??.8)}
+ if(three)three.clouds.visible=o.clouds;
+ save();renderSheet();
+}
+map.on('error',e=>{const id=e.sourceId||e.source?.id||'';if(id.startsWith('ov-')){OVST[id.slice(3)]='UNAVAILABLE';renderSheetSoon()}});
+map.on('data',e=>{if(e.dataType==='source'&&e.sourceId?.startsWith('ov-')&&e.tile&&OVST[e.sourceId.slice(3)]!=='OK'){OVST[e.sourceId.slice(3)]='OK';renderSheetSoon()}});
+let sheetT=0;const renderSheetSoon=()=>{clearTimeout(sheetT);sheetT=setTimeout(renderSheet,400)};
+setInterval(()=>{for(const k of ['radar','snow','lightning']){const s=map.getSource('ov-'+k);if(s)s.setTiles([RASTER_OV[k].u+'&_t='+Math.floor(Date.now()/360000)])}},360000);
+
+function circle(lat,lon,km,n=128){const c=[];for(let i=0;i<=n;i++){const[a,b]=dest(lat,lon,i/n*360,km);c.push([b,a])}return c}
+function updateRings(){
+ const src=map.getSource('rings');if(!src)return;const c=centre();const f=[];
+ if(S.radius>0){const rs=[...new Set([S.radius/3,S.radius*2/3,S.radius].map(r=>Math.round(r*10)/10))];
+  rs.forEach((r,i)=>{const last=i===rs.length-1;f.push({type:'Feature',properties:{c:last?'#ff4d6d':'#ffffff',w:last?2:1},geometry:{type:'LineString',coordinates:circle(c.lat,c.lon,r)}});const[a,b]=dest(c.lat,c.lon,180,r);f.push({type:'Feature',properties:{t:r+' km'},geometry:{type:'Point',coordinates:[b,a]}})})}
+ src.setData({type:'FeatureCollection',features:f});
+ map.getSource('home').setData({type:'FeatureCollection',features:[{type:'Feature',geometry:{type:'Point',coordinates:[HOME.lon,HOME.lat]}}]});
+}
+function arrowImage(){const s=48,c=document.createElement('canvas');c.width=c.height=s;const g=c.getContext('2d');g.fillStyle='#fff';g.beginPath();g.moveTo(24,3);g.lineTo(38,26);g.lineTo(28,24);g.lineTo(28,45);g.lineTo(20,45);g.lineTo(20,24);g.lineTo(10,26);g.closePath();g.fill();return g.getImageData(0,0,s,s)}
+
+// ================= three.js aircraft layer =================
+const O={x:0,y:0,s:1,lat:HOME.lat,lon:HOME.lon};
+function rebase(lat,lon){const m=ML.MercatorCoordinate.fromLngLat([lon,lat],0);O.x=m.x;O.y=m.y;O.s=m.meterInMercatorCoordinateUnits();O.lat=lat;O.lon=lon;for(const T of allTracks())T.dirty=true;if(three){buildWindParticles();buildClouds()}}
+{const m=ML.MercatorCoordinate.fromLngLat([HOME.lon,HOME.lat],0);O.x=m.x;O.y=m.y;O.s=m.meterInMercatorCoordinateUnits()}
+function L(lat,lon,altM){const m=ML.MercatorCoordinate.fromLngLat([lon,lat],0);const k=m.meterInMercatorCoordinateUnits()/O.s;return[(m.x-O.x)/O.s,-(m.y-O.y)/O.s,altM*k]}
+let three=null;const MVP=new THREE.Matrix4();let W=innerWidth,H=innerHeight;
+const layer3d={id:'sw3d',type:'custom',renderingMode:'3d',
+ onAdd(m,gl){
+  const r=new THREE.WebGLRenderer({canvas:m.getCanvas(),context:gl,antialias:true});r.autoClear=false;
+  const scene=new THREE.Scene();scene.add(new THREE.HemisphereLight('#eef6ff','#405040',1.4));const sun=new THREE.DirectionalLight('#ffffff',1.6);sun.position.set(-1,1,3);scene.add(sun);
+  const cam=new THREE.Camera();const air=new THREE.Group(),trails=new THREE.Group(),drops=new THREE.Group(),wind=new THREE.Group(),clouds=new THREE.Group(),fx=new THREE.Group();
+  scene.add(air,trails,drops,wind,clouds,fx);three={r,scene,cam,air,trails,drops,wind,clouds,fx};
+  three.predict=new THREE.Line(new THREE.BufferGeometry(),new THREE.LineDashedMaterial({color:'#ffffff',dashSize:600,gapSize:400,transparent:true,opacity:.9}));three.predict.frustumCulled=false;fx.add(three.predict);
+  const rg=new THREE.RingGeometry(.8,1,48);three.gring=new THREE.Mesh(rg,new THREE.MeshBasicMaterial({color:'#2ec4ff',transparent:true,opacity:.9,side:THREE.DoubleSide,depthTest:false}));three.gring.frustumCulled=false;fx.add(three.gring);
+  buildWindParticles();buildClouds();
+ },
+ render(gl,args){
+  if(!three)return;
+  const mm=new THREE.Matrix4().fromArray(args.defaultProjectionData.mainMatrix);
+  const lm=new THREE.Matrix4().makeTranslation(O.x,O.y,0).scale(new THREE.Vector3(O.s,-O.s,O.s));
+  three.cam.projectionMatrix=mm.multiply(lm);MVP.copy(three.cam.projectionMatrix);
+  three.r.resetState();three.r.render(three.scene,three.cam);
+  projectLabels();
+ }};
+const v4=new THREE.Vector4();
+function proj(x,y,z){v4.set(x,y,z,1).applyMatrix4(MVP);if(v4.w<=1e-6)return null;const nx=v4.x/v4.w,ny=v4.y/v4.w;if(nx<-1.15||nx>1.15||ny<-1.15||ny>1.15)return null;return[(nx+1)/2*W,(1-ny)/2*H]}
+const MATS=new Map();
+function buildModel(kind,col){
+ const g=new THREE.Group();const body=new THREE.MeshStandardMaterial({color:'#f2f5f8',roughness:.45,metalness:.1});
+ const acc=new THREE.MeshStandardMaterial({color:col,emissive:col,emissiveIntensity:.4,roughness:.5});
+ const add=(geo,m,x=0,y=0,z=0)=>{const o=new THREE.Mesh(geo,m);o.position.set(x,y,z);o.frustumCulled=false;g.add(o);return o};
+ if(kind==='heli'){
+  add(new THREE.SphereGeometry(.16,14,10).scale(1,1.5,1),body,0,.1,0);add(new THREE.CylinderGeometry(.03,.02,.6,8),acc,0,-.3,.04);
+  add(new THREE.BoxGeometry(.01,.12,.14),acc,0,-.58,.1);g.userData.rotor=add(new THREE.CylinderGeometry(.55,.55,.008,24).rotateX(Math.PI/2),new THREE.MeshBasicMaterial({color:'#dde',transparent:true,opacity:.35}),0,.1,.2);
+ }else{
+  const r=kind==='heavy'?.06:kind==='light'?.035:.048;
+  add(new THREE.CylinderGeometry(r,r*.75,1,14),body);add(new THREE.ConeGeometry(r,.14,14),body,0,.57,0);
+  add(new THREE.BoxGeometry(kind==='heavy'?1.05:kind==='light'?1.15:.95,.17,.016),acc,0,kind==='light'?.12:.02,kind==='light'?r:-r*.3);
+  add(new THREE.BoxGeometry(.36,.09,.012),acc,0,-.44,kind==='light'?0:r*.3);add(new THREE.BoxGeometry(.012,.13,.16),acc,0,-.44,.09);
+  if(kind!=='light'){const e=new THREE.CylinderGeometry(.022,.022,.12,10);add(e,body,.2,.06,-r*1.1);add(e,body,-.2,.06,-r*1.1);if(kind==='heavy'){add(e,body,.36,.0,-r*1.0);add(e,body,-.36,0,-r*1.0)}}
+ }
+ g.rotation.order='ZXY';g.userData.acc=acc;return g;
+}
+const kindOf=d=>d.cat==='A7'||/^(EC|AS|B06|B47|B407|B412|B429|S76|S92|H60|R44|R22|A109|A139|AW|H125|H135|H145|MI|BK17)/.test(d.type||'')?'heli':['A5','A4'].includes(d.cat)||/^(B77|B78|B74|A33|A34|A35|A38|B76|MD11|C17|A400)/.test(d.type||'')?'heavy':['A1','B1','B4'].includes(d.cat)||/^(C1|PA|SR2|DA4|BE|M20|P28|C2|C3|C4)/.test(d.type||'')?'light':'jet';
+
+// ================= aircraft state =================
+const LIVE=new Map(),HIST=new Map();
+function*allTracks(){yield*LIVE.values();yield*HIST.values()}
+let sel=null;const selT=()=>sel&&((PB.on?HIST:LIVE).get(sel)||LIVE.get(sel)||HIST.get(sel))||null;
+const lblBox=$('lbl');
+function mkTrack(hex,src){
+ const T={hex,src,d:{},pts:[],disp:null,dirty:true,lastSeen:0,status:'LIVE'};
+ T.el=document.createElement('div');T.el.className='al';T.el.onclick=e=>{e.stopPropagation();select(hex)};lblBox.appendChild(T.el);
+ return T;}
+function dropTrack(map_,hex){const T=map_.get(hex);if(!T)return;if(T.mesh)three.air.remove(T.mesh);if(T.trail){three.trails.remove(T.trail);T.trail.geometry.dispose()}if(T.drop)three.drops.remove(T.drop);T.el.remove();map_.delete(hex)}
+function altM(T){return ftM(T.d.alt||0)}
+
+// ================= live feeds =================
+const FEEDS=[
+ {n:'adsb.lol',pt:(a,o,r)=>`https://api.adsb.lol/v2/point/${a}/${o}/${r}`,hex:h=>`https://api.adsb.lol/v2/hex/${h}`},
+ {n:'airplanes.live',pt:(a,o,r)=>`https://api.airplanes.live/v2/point/${a}/${o}/${r}`,hex:h=>`https://api.airplanes.live/v2/hex/${h}`},
+ {n:'adsb.fi',pt:(a,o,r)=>`https://opendata.adsb.fi/api/v2/lat/${a}/lon/${o}/dist/${r}`,hex:h=>`https://opendata.adsb.fi/api/v2/hex/${h}`}];
+const FS={idx:0,ok:0,name:'',err:'',dataNow:0,tries:0};
+let GPS=null,trackMode='home';
+function centre(){if(trackMode==='device'&&GPS)return{lat:GPS.lat,lon:GPS.lon};if(trackMode==='free'||S.radius===0){const c=map.getCenter();return{lat:c.lat,lon:c.lng}}return{lat:HOME.lat,lon:HOME.lon}}
+async function poll(){
+ if(S.sim)simTick();
+ const c=centre();const nmR=S.radius===0?250:Math.min(250,Math.ceil(S.radius*1.25/1.852)+8);
+ let got=false;
+ for(let k=0;k<FEEDS.length&&!got;k++){const f=FEEDS[(FS.idx+k)%FEEDS.length];
+  try{const j=await getJSON(f.pt(c.lat.toFixed(4),c.lon.toFixed(4),nmR));ingest(j.ac||j.aircraft||[],j.now||Date.now(),'live');FS.idx=(FS.idx+k)%FEEDS.length;FS.name=f.n;FS.ok=Date.now();FS.dataNow=j.now||Date.now();FS.err='';got=true}
+  catch(e){FS.err=String(e.message||e)}}
+ const T=selT();
+ if(got&&T&&T.src==='live'&&trackMode==='aircraft'&&T.d.lat!=null&&(S.radius===0?false:distKm(c.lat,c.lon,T.d.lat,T.d.lon)>S.radius*1.2)){
+  try{const f=FEEDS[FS.idx];const j=await getJSON(f.hex(T.hex));ingest(j.ac||j.aircraft||[],j.now||Date.now(),'live',true)}catch{}}
+ pruneLive();updStatus();renderList();checkAlerts();lookupRoutes();
+}
+function ingest(list,now,src,keep){
+ const c=centre(),R=S.radius===0?1e9:S.radius*1.25+12;
+ for(const a of list){
+  if(a.lat==null||a.lon==null)continue;
+  const gnd=a.alt_baro==='ground';const alt=gnd?0:(typeof a.alt_baro==='number'?a.alt_baro:typeof a.alt_geom==='number'?a.alt_geom:null);if(alt==null)continue;
+  if(!keep&&a.hex!==sel&&distKm(c.lat,c.lon,a.lat,a.lon)>R)continue;
+  const hex=a.hex;let T=LIVE.get(hex);if(!T){T=mkTrack(hex,src);LIVE.set(hex,T)}
+  const t=now-(a.seen_pos??a.seen??0)*1000;
+  const cs=(a.flight||'').trim();
+  T.d={hex,cs,reg:a.r||'',type:a.t||'',desc:a.desc||'',cat:a.category||'',sq:a.squawk||'',mil:!!(a.dbFlags&1),emerg:a.emergency&&a.emergency!=='none'?a.emergency:'',gnd,alt,geom:typeof a.alt_geom==='number'?a.alt_geom:null,gs:(a.gs??0)*1.852,trk:a.track??a.true_heading??a.mag_heading??0,vr:a.baro_rate??a.geom_rate??0,lat:a.lat,lon:a.lon,t,rx:Date.now(),sim:src==='sim'};
+  T.src=src;T.lastSeen=Date.now();
+  const lp=T.pts[T.pts.length-1];if(!lp||t-lp[0]>3500){T.pts.push([t,a.lat,a.lon,alt,T.d.gs]);if(T.pts.length>2000)T.pts.splice(0,500);T.dirty=true}
+  if(!T.disp)T.disp={lat:a.lat,lon:a.lon,alt,trk:T.d.trk};
+  if(src==='live'&&!T.d.sim)REC.push(T);
+ }}
+function pruneLive(){const now=Date.now();for(const [h,T] of LIVE){const age=now-T.lastSeen;if((T.src==='sim'&&!S.sim)||(age>90000&&h!==sel)||age>300000){dropTrack(LIVE,h);if(h===sel)select(null)}}}
+function updStatus(){
+ const now=Date.now();let st,txt;
+ if(PB.on){st='HISTORICAL';txt=dtStr(PB.t)}
+ else if(!FS.ok){st=FS.err?'UNAVAILABLE':'CONNECTING';txt=FS.err?'Flight feeds unreachable — retrying every '+S.poll+' s':''}
+ else{const age=now-FS.ok;st=age<15000?'LIVE':age<60000?'DELAYED':'UNAVAILABLE';txt=`${FS.name} · data ${tStr(FS.dataNow)}`}
+ $('status').innerHTML=tag(st)+' <span>'+esc(txt)+'</span>'+(S.sim?' '+tag('SIMULATED'):'');
+ const vis=[...(PB.on?HIST:LIVE).values()].filter(visible).length;$('cnt').textContent=vis;
+}
+// practice traffic — opt-in only, always labelled SIMULATED, never recorded
+let simAc=null;
+function simTick(){
+ if(!simAc){const mk=(i,cs,t,c,dl,dn,ft,kt,trk,vr)=>({hex:'~sim'+i,flight:cs,t,category:c,lat:HOME.lat+dl,lon:HOME.lon+dn,alt_baro:ft,gs:kt,track:trk,baro_rate:vr,r:'SIMULATED'});
+  simAc=[mk(1,'SIM101','B38M','A3',-.2,-.35,36000,470,52,0),mk(2,'SIM202','A321','A3',.18,.3,34000,455,235,0),mk(3,'SIM303','DH8D','A2',-.1,-.15,4500,210,60,-700),mk(4,'SIM404','E75L','A3',.05,-.4,11000,290,95,1500),mk(5,'SIM505','C172','A1',-.02,.12,2500,100,300,0),mk(6,'SIM606','B77W','A5',.25,-.25,39000,490,120,0),mk(7,'SIM707','EC35','A7',.03,.05,900,110,200,0)]}
+ for(const a of simAc){const km=a.gs*1.852*S.poll/3600;const[la,lo]=dest(a.lat,a.lon,a.track,km);a.lat=la;a.lon=lo;a.alt_baro=Math.max(500,a.alt_baro+a.baro_rate*S.poll/60);if(distKm(HOME.lat,HOME.lon,la,lo)>Math.max(25,S.radius||30))a.track=(a.track+170)%360}
+ ingest(simAc,Date.now(),'sim');
+}
+// routes (origin/destination) — adsb.lol route database, best effort
+const ROUTES=store.get('sw-routes',{});let routeBusy=false;
+async function lookupRoutes(){
+ if(routeBusy)return;const now=Date.now();
+ const need=[...LIVE.values()].filter(T=>!T.d.sim&&/^[A-Z]{3}\d/.test(T.d.cs)&&!(ROUTES[T.d.cs]&&now-ROUTES[T.d.cs].t<12*3600e3)).slice(0,15);if(!need.length)return;routeBusy=true;
+ try{const j=await getJSON('https://api.adsb.lol/api/0/routeset',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({planes:need.map(T=>({callsign:T.d.cs,lat:T.d.lat,lng:T.d.lon}))})});
+  for(const T of need)ROUTES[T.d.cs]={t:now,c:'',ok:null};
+  for(const x of Array.isArray(j)?j:[])if(x.callsign&&x._airport_codes_iata&&x._airport_codes_iata!=='unknown')ROUTES[x.callsign]={t:now,c:x._airport_codes_iata,ok:x.plausible,ap:(x._airports||[]).map(a=>a.name||a.location||'').filter(Boolean)};
+  store.set('sw-routes',ROUTES);}catch{for(const T of need)ROUTES[T.d.cs]={t:now-11*3600e3,c:'',ok:null}}
+ routeBusy=false;renderSelSoon();}
+const airlineOf=cs=>AIRLINES[(cs||'').slice(0,3)]||'';
+
+// ================= filters =================
+function visible(T){const d=T.d;if(d.lat==null)return false;if(T.hex===sel)return true;
+ if(d.gnd&&!S.ground)return false;const b=bandOf(d.alt,d.gnd);if(!S.bands[b.id])return false;if(!d.gnd&&(d.alt<S.altMin||d.alt>S.altMax))return false;
+ if(S.radius>0&&!PB.on){const c=centre();const p=T.disp||d;if(distKm(c.lat,c.lon,p.lat,p.lon)>S.radius)return false}
+ if(PB.on&&S.radius>0){const p=T.disp||d;if(distKm(HOME.lat,HOME.lon,p.lat,p.lon)>S.radius)return false}
+ return true}
+const E=()=>CAM.eye||S.trueScale?1:S.exag;
+
+// ================= per-frame update =================
+const CAM={mode:'airspace',eye:false};const LOOK={yaw:0,pitch:0};const CH={dist:380,elev:14};
+const FOLLOW={on:false,paused:false};let lastFrame=performance.now();
+function frame(now){
+ const dt=Math.min(.25,(now-lastFrame)/1000);lastFrame=now;
+ if(three&&mapReady){
+  const c=map.getCenter();if(distKm(c.lat,c.lng,O.lat,O.lon)>60)rebase(c.lat,c.lng);
+  if(PB.on)stepPlayback(dt);
+  const tracks=PB.on?HIST:LIVE, other=PB.on?LIVE:HIST;
+  for(const T of other.values()){if(T.mesh)T.mesh.visible=false;if(T.trail)T.trail.visible=false;if(T.drop)T.drop.visible=false;T.el.style.display='none'}
+  const wallNow=Date.now();let rebuilt=0;
+  for(const T of tracks.values()){
+   const vis=visible(T);T.vis=vis;
+   if(!vis){if(T.mesh)T.mesh.visible=false;if(T.trail)T.trail.visible=false;if(T.drop)T.drop.visible=false;continue}
+   // position: live dead-reckoning between verified fixes, frozen when stale
+   if(!PB.on){const d=T.d,age=(wallNow-d.t)/1000;
+    T.status=d.sim?'SIMULATED':age<6?'LIVE':age<=20?'INTERPOLATED':(wallNow-T.lastSeen>60000?'LOST':'STALE');
+    const dr=clamp(age,0,20);const[tl,to]=d.gnd&&d.gs<1?[d.lat,d.lon]:dest(d.lat,d.lon,d.trk,d.gs*dr/3600);
+    const ta=d.gnd?0:Math.max(0,d.alt+d.vr*dr/60);const k=Math.min(1,dt*3);
+    if(!T.disp)T.disp={lat:tl,lon:to,alt:ta,trk:d.trk};
+    if(distKm(T.disp.lat,T.disp.lon,tl,to)>8)Object.assign(T.disp,{lat:tl,lon:to,alt:ta});
+    T.disp.lat+=(tl-T.disp.lat)*k;T.disp.lon+=(to-T.disp.lon)*k;T.disp.alt+=(ta-T.disp.alt)*k;
+    let dtr=((d.trk-T.disp.trk+540)%360)-180;T.disp.trk=(T.disp.trk+dtr*k+360)%360}
+   placeTrack(T);
+   if(T.dirty&&rebuilt<12){buildTrail(T);T.dirty=false;rebuilt++}
+  }
+  updatePredict();
+  animWind(dt);
+  if(CAM.eye)eyeCamera(now);else if(trackMode==='aircraft'&&FOLLOW.on&&!FOLLOW.paused)followCamera();else if(trackMode==='device'&&GPS&&!FOLLOW.paused)map.jumpTo({center:[GPS.lon,GPS.lat],bearing:S.headingUp&&GPS.hdg!=null?GPS.hdg:map.getBearing()});
+  $('compassI').style.transform=`rotate(${-map.getBearing()}deg)`;
+  map.triggerRepaint();
+ }
+ requestAnimationFrame(frame);
+}
+function sizeFor(lat,altm,x,y,z,isSel){
+ if(CAM.eye&&EYE.pos){const dx=x-EYE.pos[0],dy=y-EYE.pos[1],dz=z-EYE.pos[2];const d=Math.hypot(dx,dy,dz);return isSel&&['chase','cine'].includes(CAM.mode)?45:Math.max(40,d*.018)}
+ const mpp=40075016.7*Math.cos(rad(lat))/(512*2**map.getZoom());return clamp(mpp*30*S.ms,25,40000)}
+function placeTrack(T){
+ const p=T.disp,d=T.d,e=E();const[x,y,z]=L(p.lat,p.lon,ftM(p.alt)*e);const b=bandOf(p.alt,d.gnd);const isSel=T.hex===sel;
+ const kind=kindOf(d);
+ if(!T.mesh||T.kind!==kind){if(T.mesh)three.air.remove(T.mesh);T.mesh=buildModel(kind,b.col);T.kind=kind;three.air.add(T.mesh);T.col=b.col}
+ if(T.col!==b.col){T.mesh.userData.acc.color.set(b.col);T.mesh.userData.acc.emissive.set(b.col);T.col=b.col}
+ const hideSelf=isSel&&CAM.eye&&['pilot','left','right','down'].includes(CAM.mode);
+ T.mesh.visible=!hideSelf;T.mesh.position.set(x,y,z);
+ const sz=sizeFor(p.lat,0,x,y,z,isSel);T.mesh.scale.setScalar(sz);
+ T.mesh.rotation.z=-rad(p.trk);T.mesh.rotation.x=d.gs>40?Math.atan2(ftM(d.vr)/60,d.gs/3.6)*Math.min(e,2):0;
+ if(T.mesh.userData.rotor)T.mesh.userData.rotor.rotation.z+=.6;
+ T.mesh.userData.acc.emissiveIntensity=isSel?1:.4;
+ T.scr=[x,y,z+sz*.6];
+ // vertical drop line to the ground
+ if(S.ov.drops&&!d.gnd&&!hideSelf){if(!T.drop){T.drop=new THREE.Line(new THREE.BufferGeometry().setAttribute('position',new THREE.Float32BufferAttribute([0,0,0,0,0,1],3)),new THREE.LineBasicMaterial({color:'#ffffff',transparent:true,opacity:.35}));T.drop.frustumCulled=false;three.drops.add(T.drop)}
+  const a=T.drop.geometry.attributes.position.array;a[0]=x;a[1]=y;a[2]=0;a[3]=x;a[4]=y;a[5]=z;T.drop.geometry.attributes.position.needsUpdate=true;T.drop.visible=true;T.drop.material.opacity=isSel?.9:.3}
+ else if(T.drop)T.drop.visible=false;
+ if(T.trail)T.trail.visible=S.ov.trails;
+}
+function buildTrail(T){
+ if(T.trail){three.trails.remove(T.trail);T.trail.geometry.dispose();T.trail=null}
+ if(!S.ov.trails)return;const cut=(PB.on?PB.t:Date.now())-(S.trailMin>0?S.trailMin*60e3:1e13);
+ const pts=T.pts.filter(p=>p[0]>=cut&&(!PB.on||p[0]<=PB.t));if(pts.length<2)return;
+ const pos=[],col=[],c=new THREE.Color(),e=E();
+ for(const p of pts){const[x,y,z]=L(p[1],p[2],ftM(p[3])*e);pos.push(x,y,z);c.set(S.trailBy==='speed'?spdCol(p[4]):bandOf(p[3],p[3]<=0).col);col.push(c.r,c.g,c.b)}
+ if(T.disp){const[x,y,z]=L(T.disp.lat,T.disp.lon,ftM(T.disp.alt)*e);pos.push(x,y,z);col.push(c.r,c.g,c.b)}
+ const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));g.setAttribute('color',new THREE.Float32BufferAttribute(col,3));
+ T.trail=new THREE.Line(g,new THREE.LineBasicMaterial({vertexColors:true,transparent:true,opacity:T.hex===sel?1:.75}));T.trail.frustumCulled=false;three.trails.add(T.trail);
+}
+setInterval(()=>{for(const T of allTracks())T.dirty=true},4000);
+function updatePredict(){
+ const T=selT();const P=three.predict,G=three.gring;
+ if(!T||!T.vis||!T.disp||T.d.gnd||T.d.gs<30){P.visible=false;G.visible=false;return}
+ const e=E(),p=T.disp,d=T.d;
+ const[gx,gy]=L(p.lat,p.lon,0);const sz=sizeFor(p.lat,0,gx,gy,0,false);G.position.set(gx,gy,2);G.scale.setScalar(sz*.5);G.visible=S.ov.drops;
+ if(!S.ov.predict||PB.on){P.visible=false;return}
+ const pos=[];for(let m=0;m<=10;m++){const[la,lo]=dest(p.lat,p.lon,p.trk,d.gs*m/60);const a=Math.max(0,p.alt+d.vr*m);const q=L(la,lo,ftM(a)*e);pos.push(...q)}
+ P.geometry.dispose();P.geometry=new THREE.BufferGeometry();P.geometry.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));P.computeLineDistances();
+ const mpp=40075016.7*Math.cos(rad(p.lat))/(512*2**map.getZoom());P.material.dashSize=Math.max(30,mpp*14);P.material.gapSize=Math.max(20,mpp*9);P.visible=true;
+}
+function projectLabels(){
+ W=map.getContainer().clientWidth;H=map.getContainer().clientHeight;
+ const tracks=PB.on?HIST:LIVE;let n=0;
+ for(const T of tracks.values()){
+  const el=T.el;if(!T.vis||!T.scr||!S.labels||n>220||(T.hex===sel&&CAM.eye&&['pilot','left','right','down'].includes(CAM.mode))){el.style.display='none';continue}
+  const s=proj(...T.scr);if(!s){el.style.display='none';T.sxy=null;continue}
+  T.sxy=s;n++;el.style.display='';el.style.left=s[0]+'px';el.style.top=s[1]+'px';
+  const d=T.d,b=bandOf(T.disp.alt,d.gnd),st=PB.on?'hist':T.status==='STALE'||T.status==='LOST'?'stale':d.sim?'sim':'';
+  const key=d.cs+'|'+Math.round(T.disp.alt/100)+'|'+Math.round(d.gs/10)+'|'+st+'|'+(T.hex===sel);
+  if(el._k!==key){el._k=key;el.className='al '+st+(T.hex===sel?' sel':'');el.style.setProperty('--c',b.col);
+   el.innerHTML=`${esc(d.cs||d.reg||T.hex.toUpperCase())} <small>${d.gnd?'GND':n0(T.disp.alt)+' ft'} · ${n0(d.gs)} km/h${st==='stale'?' · '+T.status:''}</small>`}
+ }
+}
+map.on('click',e=>{if(CAM.eye&&LOOK.moved)return;let best=null,bd=30;for(const T of (PB.on?HIST:LIVE).values()){if(!T.vis||!T.sxy)continue;const d=Math.hypot(T.sxy[0]-e.point.x,T.sxy[1]-e.point.y);if(d<bd){bd=d;best=T}}if(best)select(best.hex)});
+
+// ================= camera modes =================
+const EYE={pos:null,t0:performance.now()};
+const CAMS=[
+ ['observer','Home observer','Stand at home and watch the sky',false],['pilot','Live pilot view','Cockpit forward view of the selected aircraft',true],
+ ['left','Left passenger','Look out the left windows',true],['right','Right passenger','Look out the right windows',true],
+ ['down','Downward view','Straight down from the aircraft',true],['chase','Third-person follow','Behind and above the aircraft',true],
+ ['cine','Cinematic follow','Orbiting external camera',true],['bird','Bird’s-eye','Top-down over the whole radius',false],
+ ['radar','2D radar','Traditional top-down radar scope',false],['airspace','3D airspace','Aircraft at their real heights',false],['free','Free exploration','Fly the camera anywhere',false]];
+const EYE_MODES=['observer','pilot','left','right','down','chase','cine'];
+function setInteractive(on){for(const h of ['dragPan','dragRotate','scrollZoom','touchZoomRotate','touchPitch','doubleClickZoom','keyboard','boxZoom'])on?map[h].enable():map[h].disable()}
+let prevBase=null;
+function setCam(m){
+ const needs=CAMS.find(c=>c[0]===m)?.[3];
+ if(needs&&!selT()){const T=[...LIVE.values()].filter(visible).sort((a,b)=>distKm(HOME.lat,HOME.lon,a.d.lat,a.d.lon)-distKm(HOME.lat,HOME.lon,b.d.lat,b.d.lon))[0];if(!T){toast('Select an aircraft first.');return}select(T.hex)}
+ const wasEye=CAM.eye;CAM.mode=m;CAM.eye=EYE_MODES.includes(m);LOOK.yaw=0;LOOK.pitch=0;
+ if(m==='observer'){const T=selT()||[...LIVE.values()].find(visible);if(T)LOOK.yaw=brgDeg(HOME.lat,HOME.lon,T.disp.lat,T.disp.lon);LOOK.pitch=20}
+ if(CAM.eye){map.setMaxPitch(170);setInteractive(false)}else{if(wasEye){map.jumpTo({pitch:Math.min(map.getPitch(),80)});map.setMaxPitch(85)}setInteractive(true)}
+ if(m!=='radar'&&prevBase){setBase(prevBase);prevBase=null}
+ const c=centre();
+ if(m==='radar'){if(S.base!=='radar'){prevBase=S.base;setBase('radar')}fitRadius(0,0);map.dragRotate.disable();map.touchPitch.disable()}
+ if(m==='bird')fitRadius(0,map.getBearing());
+ if(m==='airspace')fitRadius(58,-12);
+ if(m==='free'){setTrackMode('free')}
+ for(const T of allTracks())T.dirty=true;
+ $('eyeHud').classList.toggle('on',CAM.eye);document.body.classList.toggle('eye',CAM.eye);if(CAM.eye&&innerWidth<=760&&!$('panel').classList.contains('min'))$('bMin').click();$('cineCtl').style.display=m==='cine'?'flex':'none';
+ const SHORT={observer:'Observer',pilot:'Pilot',left:'Left window',right:'Right window',down:'Down',chase:'Chase',cine:'Cinematic'};$('eyeModes').innerHTML=EYE_MODES.map(k=>`<button data-m="${k}" class="${k===m?'on':''}">${SHORT[k]}</button>`).join('')+'<button data-m="exit">Exit</button>';
+ for(const b of $('eyeModes').querySelectorAll('button'))b.onclick=()=>setCam(b.dataset.m==='exit'?'airspace':b.dataset.m);
+ $('b3d').textContent=map.getPitch()>5||m==='airspace'?'2D':'3D';
+ renderCamMenu();renderGroundSoon();
+}
+function fitRadius(pitch,bearing){const c=centre(),r=S.radius||60;const[n]=dest(c.lat,c.lon,0,r),[s]=dest(c.lat,c.lon,180,r),[,e]=dest(c.lat,c.lon,90,r),[,w]=dest(c.lat,c.lon,270,r);
+ map.fitBounds([[w,s],[e,n]],{padding:{top:70,bottom:innerWidth<760?innerHeight*.46+40:70,left:innerWidth<760?50:90,right:innerWidth<760?50:460},pitch,bearing,duration:900})}
+function eyeCamera(now){
+ let lat,lon,alt,b,p;const T=selT();
+ if(CAM.mode==='observer'){lat=HOME.lat;lon=HOME.lon;alt=(HOME.elev||15)+2;b=LOOK.yaw;p=clamp(90+LOOK.pitch,0,165)}
+ else{if(!T||!T.disp){setCam('airspace');return}const P=T.disp,trk=P.trk,am=ftM(P.alt);
+  if(CAM.mode==='pilot'){lat=P.lat;lon=P.lon;alt=am+4;b=trk+LOOK.yaw;p=clamp(84+LOOK.pitch,0,165)}
+  else if(CAM.mode==='left'||CAM.mode==='right'){lat=P.lat;lon=P.lon;alt=am+2;b=trk+(CAM.mode==='left'?-90:90)+LOOK.yaw;p=clamp(62+LOOK.pitch,0,165)}
+  else if(CAM.mode==='down'){lat=P.lat;lon=P.lon;alt=am-2;b=trk+LOOK.yaw;p=clamp(0+Math.max(0,LOOK.pitch),0,80)}
+  else{const auto=CAM.mode==='cine'&&$('cineAuto').checked;const ang=CAM.mode==='chase'?trk+180+LOOK.yaw:(+$('cineA').value+(auto?(now-EYE.t0)/1000*7:0));
+   const el=rad(CAM.mode==='chase'?clamp(CH.elev-LOOK.pitch,2,80):+$('cineE').value);const D=CAM.mode==='chase'?CH.dist:CH.dist*3;
+   [lat,lon]=dest(P.lat,P.lon,ang,D*Math.cos(el)/1000);alt=am+D*Math.sin(el);b=(ang+180)%360;p=90-deg(el)}
+ }
+ alt=Math.max(alt,(HOME.elev||0)+3);
+ try{const o=map.calculateCameraOptionsFromCameraLngLatAltRotation([lon,lat],alt,((b%360)+360)%360,p,0);for(const k of Object.keys(o))if(o[k]==null||(typeof o[k]==='number'&&!isFinite(o[k])))delete o[k];o.roll=0;map.jumpTo(o)}catch(e){console.warn('eye camera',e)}
+ EYE.pos=L(lat,lon,alt);
+ if(T&&CAM.mode!=='observer'){const d=T.d,P=T.disp;$('eyeData').innerHTML=`<div><small>${esc(T.status||'')}</small><b>${esc(d.cs||d.reg||T.hex)}</b></div><div><small>Altitude</small><b>${n0(P.alt)} ft · ${n0(ftM(P.alt))} m</b></div><div><small>Ground speed</small><b>${n0(d.gs)} km/h</b></div><div><small>Track</small><b>${n0(P.trk)}° ${cmp(P.trk)}</b></div><div><small>Vertical</small><b>${d.vr>0?'+':''}${n0(d.vr)} ft/min</b></div>`}
+ else $('eyeData').innerHTML=`<div><small>Looking</small><b>${n0(((b%360)+360)%360)}° ${cmp(b)}</b></div><div><small>Up</small><b>${n0(p-90)}°</b></div><div><small>Eye height</small><b>${n0(alt)} m</b></div>`;
+}
+function followCamera(){
+ const T=selT();if(!T||!T.disp){stopFollow();return}const P=T.disp;const pitch=map.getPitch();const brg=S.headingUp?P.trk:map.getBearing();
+ const h=ftM(P.alt)*E();const off=h*Math.tan(rad(Math.min(pitch,80)))/1000;const[la,lo]=off>0.001?dest(P.lat,P.lon,brg,off):[P.lat,P.lon];
+ map.jumpTo({center:[lo,la],bearing:brg});
+}
+// look-around dragging in eye modes
+{const cv=map.getCanvasContainer();let dn=null;
+ cv.addEventListener('pointerdown',e=>{if(!CAM.eye)return;dn=[e.clientX,e.clientY,LOOK.yaw,LOOK.pitch];LOOK.moved=false});
+ addEventListener('pointermove',e=>{if(!dn)return;const dx=e.clientX-dn[0],dy=e.clientY-dn[1];if(Math.hypot(dx,dy)>4)LOOK.moved=true;LOOK.yaw=dn[2]-dx*.25;LOOK.pitch=clamp(dn[3]+dy*.2,-80,75)});
+ addEventListener('pointerup',()=>{dn=null;setTimeout(()=>LOOK.moved=false,50)});
+ cv.addEventListener('dblclick',()=>{if(CAM.eye){LOOK.yaw=0;LOOK.pitch=0}});
+ cv.addEventListener('wheel',e=>{if(!CAM.eye)return;e.preventDefault();CH.dist=clamp(CH.dist*(e.deltaY>0?1.12:.89),60,20000)},{passive:false});}
+map.on('dragstart',e=>{if(e.originalEvent&&!CAM.eye&&(trackMode==='aircraft'&&FOLLOW.on||trackMode==='device')){FOLLOW.paused=true;renderFollowBar()}});
+function startFollow(){const T=selT();if(!T){toast('Select an aircraft to follow.');return}setTrackMode('aircraft');FOLLOW.on=true;FOLLOW.paused=false;if(!CAM.eye)map.easeTo({zoom:Math.max(map.getZoom(),10.5),duration:600});renderFollowBar()}
+function stopFollow(){FOLLOW.on=false;FOLLOW.paused=false;if(trackMode==='aircraft')setTrackMode('home');renderFollowBar()}
+function renderFollowBar(){const T=selT();const on=(trackMode==='aircraft'&&FOLLOW.on&&T)||(trackMode==='device'&&GPS);$('followBar').classList.toggle('on',!!on&&!CAM.eye);
+ if(!on)return;$('fbTxt').innerHTML=(trackMode==='device'?'Following <b>your device</b>':`Following <b>${esc(T.d.cs||T.hex)}</b>`)+(FOLLOW.paused?' · paused':'');
+ $('fbReturn').style.display=FOLLOW.paused?'':'none';$('fbNorth').textContent=S.headingUp?'Heading up':'North up';$('bFollow').classList.toggle('on',trackMode==='aircraft'&&FOLLOW.on);renderSel()}
+$('fbReturn').onclick=()=>{FOLLOW.paused=false;renderFollowBar()};
+$('fbStop').onclick=()=>{trackMode==='device'?setTrackMode('home'):stopFollow()};
+$('fbNorth').onclick=()=>{S.headingUp=!S.headingUp;save();if(!S.headingUp)map.easeTo({bearing:0});renderFollowBar()};
+function setTrackMode(m){trackMode=m;$('modeSel').value=m;if(m==='device'&&!GPS)startGps();if(m!=='aircraft')FOLLOW.on=false;if(m==='aircraft'&&selT())FOLLOW.on=true;FOLLOW.paused=false;updateRings();renderFollowBar();poll()}
+$('modeSel').onchange=e=>{const m=e.target.value;if(m==='aircraft'){if(!selT()){toast('Select an aircraft first, then Follow.');e.target.value=trackMode;return}startFollow()}else setTrackMode(m)};
+
+// ================= selection & aircraft panel =================
+function select(hex){sel=hex;for(const T of allTracks()){T.dirty=true;T.el._k=''}if(!hex){if(FOLLOW.on)stopFollow();if(CAM.eye&&CAM.mode!=='observer')setCam('airspace')}renderList();renderSel();showTab('air');renderGroundSoon()}
+let selT_=0;const renderSelSoon=()=>{clearTimeout(selT_);selT_=setTimeout(renderSel,300)};
+function cpa(T,lat0,lon0){const d=T.d,p=T.disp||d;const kx=111.32*Math.cos(rad(lat0));const x=(p.lon-lon0)*kx,y=(p.lat-lat0)*110.574;const vx=Math.sin(rad(p.trk))*d.gs/60,vy=Math.cos(rad(p.trk))*d.gs/60;const vv=vx*vx+vy*vy;if(vv<1e-4)return null;const t=-(x*vx+y*vy)/vv;if(t<=0)return{away:true};return{min:t,km:Math.hypot(x+vx*t,y+vy*t)}}
+function renderSel(){
+ const T=selT();const box=$('selBox');
+ if(!T){box._k='';box.innerHTML='<p class="note">Tap an aircraft on the map or in the list. Then use <b>Follow live</b> or a cockpit view.</p>';return}
+ const d=T.d,p=T.disp||d,b=bandOf(p.alt,d.gnd),rt=ROUTES[d.cs],hd=distKm(HOME.lat,HOME.lon,p.lat,p.lon),hb=brgDeg(HOME.lat,HOME.lon,p.lat,p.lon),c=cpa(T,HOME.lat,HOME.lon);
+ const st=PB.on?'HISTORICAL':T.status;const vs=d.vr>250?'Climbing':d.vr<-250?'Descending':'Level';const fav=S.favs.includes(T.hex);const fol=FOLLOW.on&&trackMode==='aircraft';
+ const gd=GPS?distKm(GPS.lat,GPS.lon,p.lat,p.lon):null;
+ const key=T.hex+'|'+fav+'|'+fol;
+ if(box._k!==key){box._k=key;box.innerHTML=`<div id="selData"></div>
+ <div class="btns"><button data-a="follow" class="${fol?'on':''}">${fol?'Stop following':'Follow live'}</button>${['pilot','left','right','down','chase','cine'].map(m=>`<button data-cm="${m}">${{pilot:'Pilot',left:'Left window',right:'Right window',down:'Down',chase:'Chase',cine:'Cinematic'}[m]}</button>`).join('')}<button data-a="fav">${fav?'★ Favourite':'☆ Favourite'}</button><button data-a="x">Deselect</button></div>
+ <p class="note">Route source: adsb.lol route database (can be outdated). Coverage depends on volunteer receivers — some aircraft are never seen. <a style="color:var(--acc)" target="_blank" rel="noopener" href="https://globe.adsb.lol/?icao=${encodeURIComponent(T.hex)}">Full track on adsb.lol ↗</a></p>`}
+ $('selData').innerHTML=`<div class="row" style="justify-content:space-between;margin:0"><div class="big" style="color:${b.col}">${esc(d.cs||d.reg||T.hex.toUpperCase())}</div><div>${tag(st)}${d.mil?' '+tag('MILITARY'):''}</div></div>
+ <div class="note" style="margin-top:2px">${esc([airlineOf(d.cs),d.desc||d.type,d.reg].filter(Boolean).join(' · ')||'Identity not broadcast')}</div>
+ ${d.emerg||['7500','7600','7700'].includes(d.sq)?`<p style="color:var(--bad);font-weight:700">⚠ Emergency status: ${esc(d.emerg||d.sq)}</p>`:''}
+ <dl class="kv">
+ <dt>Route</dt><dd>${rt&&rt.c?esc(rt.c.replace(/-/g,' → '))+(rt.ok===false?' <small>(unconfirmed)</small>':''):'Not available'}</dd>
+ <dt>Flight / callsign</dt><dd>${esc(d.cs||'—')}</dd><dt>Airline</dt><dd>${esc(airlineOf(d.cs)||'—')}</dd>
+ <dt>Aircraft type</dt><dd>${esc(d.type||'—')}</dd><dt>Registration</dt><dd>${esc(d.reg||'—')}</dd><dt>Mode S hex</dt><dd>${esc(T.hex.toUpperCase())}</dd>
+ <dt>Altitude</dt><dd>${d.gnd?'On ground':n0(p.alt)+' ft · '+n0(ftM(p.alt))+' m'}</dd>
+ ${d.geom!=null?`<dt>GNSS altitude</dt><dd>${n0(d.geom)} ft (WGS84)</dd>`:''}
+ <dt>Ground speed</dt><dd>${n0(d.gs)} km/h</dd><dt>Heading (track)</dt><dd>${n0(p.trk)}° ${cmp(p.trk)}</dd>
+ <dt>Vertical speed</dt><dd>${vs} ${d.vr>0?'+':''}${n0(d.vr)} ft/min (${n0(ftM(d.vr))} m/min)</dd>
+ <dt>From home</dt><dd>${hd.toFixed(1)} km, bearing ${n0(hb)}° ${cmp(hb)}</dd>
+ ${gd!=null?`<dt>From you (GPS)</dt><dd>${gd.toFixed(1)} km</dd>`:''}
+ <dt>Closest approach</dt><dd>${!c?'—':c.away?'Moving away':`${c.km.toFixed(1)} km in ${c.min<1?'<1':Math.round(c.min)} min`} <small>(est.)</small></dd>
+ <dt>Last verified position</dt><dd>${d.lat.toFixed(4)}, ${d.lon.toFixed(4)}<br><small>${tStr(d.t)} (${Math.max(0,Math.round(((PB.on?PB.t:Date.now())-d.t)/1000))} s ago)</small></dd>
+ <dt>Data received</dt><dd>${tStr(d.rx||d.t)}</dd>${d.sq?`<dt>Squawk</dt><dd>${esc(d.sq)}</dd>`:''}</dl>`;
+}
+$('selBox').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const T=selT();if(!T)return;
+ if(b.dataset.cm)return setCam(b.dataset.cm);
+ if(b.dataset.a==='follow')return FOLLOW.on&&trackMode==='aircraft'?stopFollow():startFollow();
+ if(b.dataset.a==='x')return select(null);
+ if(b.dataset.a==='fav'){const i=S.favs.indexOf(T.hex);i<0?S.favs.push(T.hex):S.favs.splice(i,1);save();renderSel()}});
+function renderList(){
+ if(Date.now()-listHold<1200){setTimeout(renderList,1300);return}
+ const q=$('search').value.trim().toLowerCase();const c=centre();
+ const arr=[...(PB.on?HIST:LIVE).values()].filter(visible).filter(T=>!q||[T.d.cs,T.d.reg,T.hex,T.d.type,airlineOf(T.d.cs),ROUTES[T.d.cs]?.c].join(' ').toLowerCase().includes(q))
+  .map(T=>({T,dk:distKm(c.lat,c.lon,(T.disp||T.d).lat,(T.disp||T.d).lon)})).sort((a,b)=>a.dk-b.dk);
+ $('listH').textContent=`${arr.length} aircraft${S.radius>0?' within '+S.radius+' km':''}${PB.on?' (historical)':''}`;
+ $('list').innerHTML=arr.length?arr.slice(0,300).map(({T,dk})=>{const d=T.d,p=T.disp||d;return`<div class="fl${T.hex===sel?' sel':''}" data-h="${esc(T.hex)}" style="--c:${bandOf(p.alt,d.gnd).col}"><b>${esc(d.cs||d.reg||T.hex.toUpperCase())}${d.sim?' '+tag('SIMULATED'):''}</b><span class="r">${dk.toFixed(1)} km</span><span>${esc(ROUTES[d.cs]?.c||airlineOf(d.cs)||d.type||'')}</span><span class="r">${d.gnd?'ground':n0(p.alt)+' ft'} · ${n0(d.gs)} km/h</span></div>`}).join('')
+  :`<p class="note">${FS.ok||PB.on?'No aircraft match the current radius and altitude filters right now. Traffic over PEI comes in waves — transatlantic overflights cluster in the early morning and evening.':'Waiting for the flight feed…'}</p>`;
+ renderRuler();updStatus();
+}
+let listHold=0;
+$('list').addEventListener('pointerdown',()=>listHold=Date.now());
+$('list').addEventListener('click',e=>{const el=e.target.closest('.fl');if(!el)return;select(el.dataset.h);const T=selT();if(T&&!CAM.eye&&!FOLLOW.on)map.easeTo({center:[T.disp.lon,T.disp.lat],duration:600})});
+$('search').addEventListener('input',renderList);
+$('search').addEventListener('keydown',e=>{if(e.key==='Enter'){const f=$('list').querySelector('.fl');if(f)f.click()}});
+
+// ================= altitude ruler, filters, cross-section =================
+const RMAX=50000;
+function renderRuler(){
+ const bar=$('rBar');if(!bar.childElementCount)bar.innerHTML=BANDS.slice(1).map(b=>`<div class="seg" data-b="${b.id}" title="${esc(b.name)} — tap to isolate" style="background:${b.col};bottom:${b.lo/RMAX*100}%;height:${(Math.min(b.hi,RMAX)-b.lo)/RMAX*100}%"></div>`).join('');
+ for(const s of bar.children)s.style.opacity=S.bands[s.dataset.b]?1:.2;
+ const h=bar.clientHeight||300,top=24;const ticks=[...(PB.on?HIST:LIVE).values()].filter(T=>T.vis&&!T.d.gnd).slice(0,40);
+ $('rTicks').innerHTML=[0,10000,20000,30000,40000,50000].map(a=>`<div class="ax" style="top:${top+h-(a/RMAX)*h}px">${a/1000}k</div>`).join('')+
+  ticks.map(T=>`<div class="tick" data-h="${esc(T.hex)}" style="--c:${bandOf(T.disp.alt).col};top:${top+h-Math.min(T.disp.alt,RMAX)/RMAX*h}px"><span>${esc((T.d.cs||T.hex).slice(0,7))}</span></div>`).join('');
+ for(const t of $('rTicks').querySelectorAll('.tick'))t.onclick=()=>select(t.dataset.h);
+}
+$('rBar').addEventListener('click',e=>{const s=e.target.closest('.seg');if(!s)return;const id=s.dataset.b;const only=Object.entries(S.bands).filter(([k,v])=>v&&k!=='gnd').map(([k])=>k);
+ if(only.length===1&&only[0]===id)for(const b of BANDS)S.bands[b.id]=true;else for(const b of BANDS)S.bands[b.id]=b.id===id;save();renderList();renderAlt()});
+function renderAlt(){
+ const counts={};for(const T of (PB.on?HIST:LIVE).values()){if(T.d.lat==null)continue;const b=bandOf((T.disp||T.d).alt,T.d.gnd).id;counts[b]=(counts[b]||0)+1}
+ $('t-alt').innerHTML=`<h3>Altitude bands <span class="note">(tap “only” to isolate)</span></h3>
+ ${BANDS.map(b=>`<div class="row" style="margin:0;justify-content:space-between"><label class="ck"><input type="checkbox" data-band="${b.id}" ${S.bands[b.id]?'checked':''}><span class="sw" style="background:${b.col}"></span>${b.name} <span class="note">${counts[b.id]||0}</span></label><button data-only="${b.id}" style="min-height:32px;padding:3px 9px">only</button></div>`).join('')}
+ <div class="row"><button id="bAll">Show all</button></div>
+ <h3>Altitude filter: <span id="afV">${n0(S.altMin)}–${S.altMax>=60000?'60,000+':n0(S.altMax)} ft</span></h3>
+ <label class="note">Minimum</label><input type="range" id="afMin" min="0" max="60000" step="500" value="${S.altMin}">
+ <label class="note">Maximum</label><input type="range" id="afMax" min="0" max="60000" step="500" value="${S.altMax}">
+ <h3>Vertical scale</h3>
+ <label class="ck"><input type="checkbox" id="tScale" ${S.trueScale?'checked':''}> True scale (1:1 heights)</label>
+ <div class="note">Exaggeration: <b id="exV">${S.exag}×</b></div><input type="range" id="exR" min="1" max="10" step="0.5" value="${S.exag}" ${S.trueScale?'disabled':''}>
+ <h3>Trails & markers</h3>
+ <div class="row"><select id="trBy"><option value="alt">Trail colour: altitude</option><option value="speed">Trail colour: speed</option></select>
+ <select id="trMin"><option value="5">Trail 5 min</option><option value="20">20 min</option><option value="60">1 hour</option><option value="0">Whole session</option></select></div>
+ <label class="ck"><input type="checkbox" id="oDrops" ${S.ov.drops?'checked':''}> Vertical lines to ground + ground projection</label>
+ <label class="ck"><input type="checkbox" id="oTrails" ${S.ov.trails?'checked':''}> Recorded route behind aircraft</label>
+ <label class="ck"><input type="checkbox" id="oPred" ${S.ov.predict?'checked':''}> Predicted path ahead (dashed, straight-line 10 min)</label>
+ <label class="ck"><input type="checkbox" id="oGnd" ${S.ground?'checked':''}> Include aircraft on the ground</label>
+ <div class="note">Aircraft model size: <b id="msV">${S.ms}×</b></div><input type="range" id="msR" min="0.3" max="3" step="0.1" value="${S.ms}">
+ <h3>Vertical cross-section of the airspace</h3>
+ <div class="row"><button data-xs="ew" class="${S.xsAxis==='ew'?'on':''}">West ↔ East</button><button data-xs="ns" class="${S.xsAxis==='ns'?'on':''}">South ↔ North</button></div>
+ <canvas class="fig" id="xs"></canvas><p class="note">Side view through your home; dots are aircraft at their reported altitude.</p>`;
+ const t=$('t-alt');
+ for(const i of t.querySelectorAll('[data-band]'))i.onchange=()=>{S.bands[i.dataset.band]=i.checked;save();renderList()};
+ for(const b of t.querySelectorAll('[data-only]'))b.onclick=()=>{for(const x of BANDS)S.bands[x.id]=x.id===b.dataset.only;save();renderList();renderAlt()};
+ $('bAll').onclick=()=>{for(const x of BANDS)S.bands[x.id]=true;S.altMin=0;S.altMax=60000;save();renderList();renderAlt()};
+ const af=()=>{let a=+$('afMin').value,b=+$('afMax').value;if(a>b)[a,b]=[b,a];S.altMin=a;S.altMax=b;$('afV').textContent=`${n0(a)}–${b>=60000?'60,000+':n0(b)} ft`;if(b>=60000)S.altMax=1e9;save();renderList()};
+ $('afMin').oninput=af;$('afMax').oninput=af;
+ $('tScale').onchange=e=>{S.trueScale=e.target.checked;$('exR').disabled=S.trueScale;save();for(const T of allTracks())T.dirty=true;buildWindParticles();buildClouds()};
+ $('exR').oninput=e=>{S.exag=+e.target.value;$('exV').textContent=S.exag+'×';save();for(const T of allTracks())T.dirty=true;buildWindParticles();buildClouds()};
+ $('trBy').value=S.trailBy;$('trBy').onchange=e=>{S.trailBy=e.target.value;save();for(const T of allTracks())T.dirty=true};
+ $('trMin').value=S.trailMin;$('trMin').onchange=e=>{S.trailMin=+e.target.value;save();for(const T of allTracks())T.dirty=true};
+ $('oDrops').onchange=e=>{S.ov.drops=e.target.checked;save()};$('oTrails').onchange=e=>{S.ov.trails=e.target.checked;save();for(const T of allTracks())T.dirty=true};
+ $('oPred').onchange=e=>{S.ov.predict=e.target.checked;save()};$('oGnd').onchange=e=>{S.ground=e.target.checked;save();renderList()};
+ $('msR').oninput=e=>{S.ms=+e.target.value;$('msV').textContent=S.ms+'×';save()};
+ for(const b of t.querySelectorAll('[data-xs]'))b.onclick=()=>{S.xsAxis=b.dataset.xs;save();renderAlt()};
+ drawXS();
+}
+function drawXS(){
+ const cv=$('xs');if(!cv||!cv.offsetParent)return;const dpr=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;cv.width=w*dpr;cv.height=h*dpr;const g=cv.getContext('2d');g.scale(dpr,dpr);
+ const R=S.radius||100,maxA=45000,pl=36,pb=18;g.clearRect(0,0,w,h);g.font='10px Inter,sans-serif';
+ for(const b of BANDS.slice(1)){if(b.lo>=maxA)continue;const y0=h-pb-(b.lo/maxA)*(h-pb-6),y1=h-pb-(Math.min(b.hi,maxA)/maxA)*(h-pb-6);g.fillStyle=b.col+'22';g.fillRect(pl,y1,w-pl-4,y0-y1)}
+ g.fillStyle=getComputedStyle(document.body).color;for(const a of [0,10000,20000,30000,40000]){const y=h-pb-(a/maxA)*(h-pb-6);g.globalAlpha=.6;g.fillText(a/1000+'k ft',2,y+3);g.globalAlpha=1}
+ g.fillText((S.xsAxis==='ew'?'W ':'S ')+R+' km',pl,h-4);g.textAlign='right';g.fillText(R+' km '+(S.xsAxis==='ew'?'E':'N'),w-4,h-4);g.textAlign='center';g.fillStyle='#ff4d6d';g.fillText('▲ home',pl+(w-pl-4)/2,h-4);
+ for(const T of (PB.on?HIST:LIVE).values()){if(!T.vis)continue;const p=T.disp;const dx=S.xsAxis==='ew'?(p.lon-HOME.lon)*111.32*Math.cos(rad(HOME.lat)):(p.lat-HOME.lat)*110.574;if(Math.abs(dx)>R)continue;
+  const x=pl+(dx+R)/(2*R)*(w-pl-4),y=h-pb-(Math.min(p.alt,maxA)/maxA)*(h-pb-6);g.fillStyle=bandOf(p.alt,T.d.gnd).col;g.beginPath();g.arc(x,y,T.hex===sel?5:3.5,0,7);g.fill();if(T.hex===sel||S.radius<=30){g.fillStyle='#fff';g.textAlign='left';g.fillText(T.d.cs||'',x+5,y-4)}}
+}
+setInterval(()=>{if($('t-alt').classList.contains('on'))drawXS();renderRuler()},2000);
+
+// ================= weather & atmosphere =================
+const LEVELS=[925,850,700,500,300,250,200];
+let WX=null,WXT=null,METAR=null,AQ=null,WGRID=null;
+const WMO={0:'Clear',1:'Mainly clear',2:'Partly cloudy',3:'Overcast',45:'Fog',48:'Rime fog',51:'Light drizzle',53:'Drizzle',55:'Dense drizzle',56:'Freezing drizzle',57:'Freezing drizzle',61:'Light rain',63:'Rain',65:'Heavy rain',66:'Freezing rain',67:'Heavy freezing rain',71:'Light snow',73:'Snow',75:'Heavy snow',77:'Snow grains',80:'Rain showers',81:'Rain showers',82:'Violent showers',85:'Snow showers',86:'Heavy snow showers',95:'Thunderstorm',96:'Thunderstorm with hail',99:'Thunderstorm with heavy hail'};
+async function loadWx(atTime){
+ const hv=['visibility','cloud_cover_low','cloud_cover_mid','cloud_cover_high','freezing_level_height','cape','temperature_2m','dew_point_2m',...LEVELS.flatMap(l=>['temperature','relative_humidity','wind_speed','wind_direction','geopotential_height'].map(v=>`${v}_${l}hPa`))];
+ let u=`https://api.open-meteo.com/v1/forecast?latitude=${HOME.lat}&longitude=${HOME.lon}&hourly=${hv.join(',')}&wind_speed_unit=kmh&timezone=GMT`;
+ if(atTime){const d=ymd(atTime);u+=`&start_date=${d}&end_date=${d}`}else u+='&current=temperature_2m,relative_humidity_2m,dew_point_2m,precipitation,rain,snowfall,showers,weather_code,cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m&forecast_days=1&past_days=0';
+ try{const j=await getJSON(u);const want=atTime||Date.now();let i=0,best=1e18;
+  j.hourly.time.forEach((s,k)=>{const dd=Math.abs(Date.parse(s+'Z')-want);if(dd<best){best=dd;i=k}});const Hh=k=>j.hourly[k]?.[i];
+  WX={hist:!!atTime,time:new Date(Date.parse(j.hourly.time[i]+'Z')).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}),cur:j.current||null,vis:Hh('visibility'),low:Hh('cloud_cover_low'),mid:Hh('cloud_cover_mid'),high:Hh('cloud_cover_high'),frz:Hh('freezing_level_height'),cape:Hh('cape'),t2:Hh('temperature_2m'),td:Hh('dew_point_2m'),
+   lv:LEVELS.map(l=>({hpa:l,t:Hh(`temperature_${l}hPa`),rh:Hh(`relative_humidity_${l}hPa`),spd:Hh(`wind_speed_${l}hPa`),dir:Hh(`wind_direction_${l}hPa`),hm:Hh(`geopotential_height_${l}hPa`)})).filter(L=>L.spd!=null&&L.hm!=null)};
+  WXT=Date.now();buildWindParticles();buildClouds();}
+ catch(e){WX={err:String(e.message||e)}}
+ renderWx();
+ if(!atTime){
+  getJSON('https://aviationweather.gov/api/data/metar?ids=CYYG&format=json&hours=2').then(j=>{METAR=Array.isArray(j)&&j[0]?j[0]:{err:'no report'};renderWx()}).catch(e=>{METAR={err:String(e.message||e)};renderWx()});
+  getJSON(`https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${HOME.lat}&longitude=${HOME.lon}&current=us_aqi,pm2_5,pm10,ozone&timezone=auto`).then(j=>{AQ=j.current;renderWx()}).catch(()=>{AQ={err:1};renderWx()});
+ }
+}
+async function loadWindGrid(){
+ if(!(S.ov.winds||S.ov.jet)||!mapReady)return;const c=map.getCenter();const N=7,dl=.55,dn=.8;const lats=[],lons=[];
+ for(let i=0;i<N;i++)for(let k=0;k<N;k++){lats.push((c.lat+(i-3)*dl).toFixed(3));lons.push((c.lng+(k-3)*dn).toFixed(3))}
+ const lv=S.ov.jet&&!S.ov.winds?250:S.wxLevel;
+ try{const j=await getJSON(`https://api.open-meteo.com/v1/forecast?latitude=${lats.join(',')}&longitude=${lons.join(',')}&hourly=wind_speed_${lv}hPa,wind_direction_${lv}hPa&wind_speed_unit=kmh&forecast_days=1&timezone=GMT`,{},15000);
+  const arr=Array.isArray(j)?j:[j];const h=new Date().getUTCHours();
+  WGRID={lv,c:[c.lat,c.lng],t:Date.now(),pts:arr.map(r=>({lat:r.latitude,lon:r.longitude,s:r.hourly[`wind_speed_${lv}hPa`][h],d:r.hourly[`wind_direction_${lv}hPa`][h]}))};
+  map.getSource('winds').setData({type:'FeatureCollection',features:WGRID.pts.filter(p=>p.s!=null&&(!S.ov.jet||S.ov.winds||p.s>=120)).map(p=>({type:'Feature',properties:{r:(p.d+180)%360,s:p.s,c:p.s>=180?'#ff3fd8':p.s>=120?'#ff8c42':p.s>=70?'#ffd166':'#9fe8ff',t:Math.round(p.s)+''},geometry:{type:'Point',coordinates:[p.lon,p.lat]}}))});
+ }catch(e){WGRID={err:String(e.message||e)}}
+ renderWx();
+}
+function buildWindParticles(){
+ if(!three)return;three.wind.clear();three.windL=[];if(!WX||!WX.lv||!S.ov.particles||!(S.ov.winds||S.ov.jet))return;
+ const R=Math.max(30,Math.min(S.radius||80,150))*1000;const e=E();const[hx,hy]=L(HOME.lat,HOME.lon,0);
+ for(const Lv of WX.lv){if(S.ov.jet&&!S.ov.winds&&Lv.spd<120)continue;const n=320,arr=new Float32Array(n*3);
+  for(let i=0;i<n;i++){arr[i*3]=hx+(Math.random()*2-1)*R;arr[i*3+1]=hy+(Math.random()*2-1)*R;arr[i*3+2]=Lv.hm*e}
+  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(arr,3));
+  const col=Lv.spd>=180?'#ff3fd8':Lv.spd>=120?'#ff8c42':Lv.spd>=70?'#ffd166':'#9fe8ff';
+  const pts=new THREE.Points(g,new THREE.PointsMaterial({color:col,size:Lv.spd>=180?4.5:3,sizeAttenuation:false,transparent:true,opacity:.85,depthWrite:false}));pts.frustumCulled=false;three.wind.add(pts);
+  const b=rad((Lv.dir+180)%360);three.windL.push({pts,R,cx:hx,cy:hy,vx:Math.sin(b)*Lv.spd/3.6,vy:Math.cos(b)*Lv.spd/3.6})}
+}
+function animWind(dt){if(!three.windL)return;const TS=60;for(const w of three.windL){const a=w.pts.geometry.attributes.position.array;for(let i=0;i<a.length;i+=3){a[i]+=w.vx*TS*dt;a[i+1]+=w.vy*TS*dt;if(a[i]>w.cx+w.R)a[i]-=2*w.R;if(a[i]<w.cx-w.R)a[i]+=2*w.R;if(a[i+1]>w.cy+w.R)a[i+1]-=2*w.R;if(a[i+1]<w.cy-w.R)a[i+1]+=2*w.R}w.pts.geometry.attributes.position.needsUpdate=true}
+ if(three.cloudL)for(const c of three.cloudL){c.t.offset.x-=c.vx*dt;c.t.offset.y+=c.vy*dt}}
+function cloudTex(){const c=document.createElement('canvas');c.width=c.height=512;const g=c.getContext('2d');for(let k=0;k<240;k++){const x=Math.random()*512,y=Math.random()*512,r=18+Math.random()*60;const gr=g.createRadialGradient(x,y,0,x,y,r);gr.addColorStop(0,'rgba(255,255,255,.5)');gr.addColorStop(1,'rgba(255,255,255,0)');g.fillStyle=gr;g.beginPath();g.arc(x,y,r,0,7);g.fill()}const t=new THREE.CanvasTexture(c);t.wrapS=t.wrapT=THREE.RepeatWrapping;return t}
+function cloudBase(){return WX&&WX.t2!=null&&WX.td!=null?Math.max(150,(WX.t2-WX.td)*125):1200}
+function buildClouds(){
+ if(!three)return;three.clouds.clear();three.cloudL=[];if(!WX||!WX.lv)return;const e=E();const R=Math.max(40,Math.min(S.radius||80,150))*1000;const[hx,hy]=L(HOME.lat,HOME.lon,0);
+ const lvAt=h=>WX.lv.reduce((a,b)=>Math.abs(b.hm-h)<Math.abs(a.hm-h)?b:a);
+ for(const [cov,h] of [[WX.low,cloudBase()],[WX.mid,4500],[WX.high,9000]]){if(!cov||cov<5)continue;const t=cloudTex();t.repeat.set(4,4);
+  const m=new THREE.Mesh(new THREE.PlaneGeometry(R*2,R*2),new THREE.MeshBasicMaterial({map:t,transparent:true,opacity:Math.min(.8,cov/100*S.op.clouds*1.2),depthWrite:false,side:THREE.DoubleSide}));m.position.set(hx,hy,h*e);m.frustumCulled=false;three.clouds.add(m);
+  const Lv=lvAt(h),b=rad((Lv.dir+180)%360),k=60/(R*2)*4;three.cloudL.push({t,vx:Math.sin(b)*Lv.spd/3.6*k,vy:Math.cos(b)*Lv.spd/3.6*k})}
+ three.clouds.visible=S.ov.clouds;
+}
+function renderWx(){
+ const el=$('t-wx');const ctl=`<h3>Weather layers</h3>
+ ${[['radar','Rain radar (ECCC, observed)'],['snow','Snow radar (ECCC, observed)'],['lightning','Lightning (ECCC, observed)'],['clouds','3D cloud layers (model)'],['winds','Wind arrows at selected height (model)'],['jet','Jet stream — 250 hPa, ≥120 km/h (model)'],['particles','Animated 3D wind particles']].map(([k,n])=>`<label class="ck"><input type="checkbox" data-wo="${k}" ${S.ov[k]?'checked':''}> ${n} ${OVST[k]?tag(OVST[k]==='OK'?'OBSERVED':OVST[k]==='LOADING'?'CONNECTING':'UNAVAILABLE'):''}</label>`).join('')}
+ <div class="row"><span class="note">Wind arrow height</span><select id="wxLv">${LEVELS.map(l=>`<option value="${l}" ${S.wxLevel===l?'selected':''}>${l} hPa${WX?.lv?' · '+((WX.lv.find(x=>x.hpa===l)?.hm||0)/1000).toFixed(1)+' km':''}</option>`).join('')}</select></div>`;
+ if(!WX){el.innerHTML='<p class="note">Loading weather…</p>'+ctl;bindWx();return}
+ if(WX.err){el.innerHTML=`<p>${tag('UNAVAILABLE')} Open-Meteo could not be reached (${esc(WX.err)}). Retrying every 15 min.</p>`+ctl;bindWx();return}
+ const c=WX.cur,jet=WX.lv.reduce((a,b)=>b.spd>a.spd?b:a);
+ const shear=[];for(let i=1;i<WX.lv.length;i++){const a=WX.lv[i-1],b=WX.lv[i];const ux=s=>[s.spd*Math.sin(rad(s.dir)),s.spd*Math.cos(rad(s.dir))];const[ax,ay]=ux(a),[bx,by]=ux(b);const dv=Math.hypot(bx-ax,by-ay),dh=(b.hm-a.hm)/1000;shear.push({a,b,v:dv/dh})}
+ const maxSh=shear.reduce((x,y)=>y.v>x.v?y:x,{v:0});
+ const icing=WX.lv.filter(L=>L.t!=null&&L.t<=0&&L.t>=-20&&L.rh>=80);
+ const m=METAR;
+ el.innerHTML=`${WX.hist?`<p>${tag('HISTORICAL')} Model weather for ${esc(WX.time)} (playback time).</p>`:''}
+ ${c?`<div class="big">${Math.round(c.temperature_2m)}°C · ${esc(WMO[c.weather_code]||'—')}</div>`:''}
+ <h3>Observed — Charlottetown Airport (CYYG) ${m&&!m.err?tag('OBSERVED'):tag(m?'UNAVAILABLE':'CONNECTING')}</h3>
+ ${m&&!m.err?`<p style="font-family:ui-monospace,monospace;font-size:12px;margin:4px 0">${esc(m.rawOb)}</p><p class="note">Reported ${esc(new Date((m.obsTime||0)*1000).toLocaleString())} · source aviationweather.gov</p>`:`<p class="note">${m?'METAR not reachable from this browser ('+esc(m.err)+').':'Loading…'}</p>`}
+ <h3>At your home ${tag(WX.hist?'HISTORICAL':'MODEL')} <span class="note">Open-Meteo, ${esc(WX.time)}</span></h3>
+ <dl class="kv">${c?`<dt>Surface wind</dt><dd>${n0(c.wind_speed_10m)} km/h from ${cmp(c.wind_direction_10m)} (gusts ${n0(c.wind_gusts_10m)})</dd><dt>Precipitation</dt><dd>${c.precipitation} mm/h (rain ${c.rain}, snow ${c.snowfall} cm)</dd><dt>Pressure (MSL)</dt><dd>${n0(c.pressure_msl)} hPa</dd><dt>Humidity / dew point</dt><dd>${c.relative_humidity_2m}% / ${Math.round(c.dew_point_2m)}°C</dd>`:''}
+ <dt>Cloud cover</dt><dd>low ${WX.low}% · mid ${WX.mid}% · high ${WX.high}%</dd>
+ <dt>Cloud base ${tag('ESTIMATED')}</dt><dd>≈ ${n0(cloudBase())} m (${n0(mFt(cloudBase()))} ft)</dd>
+ <dt>Visibility</dt><dd>${WX.vis!=null?(WX.vis/1000).toFixed(1)+' km':'—'}</dd><dt>Freezing level</dt><dd>${WX.frz!=null?n0(WX.frz)+' m':'—'}</dd>
+ <dt>Thunderstorm energy (CAPE)</dt><dd>${WX.cape??'—'} J/kg</dd>
+ ${AQ&&!AQ.err?`<dt>Air quality (US AQI) ${tag('MODEL')}</dt><dd>${AQ.us_aqi} · PM2.5 ${AQ.pm2_5} µg/m³</dd>`:''}</dl>
+ <h3>Upper-level winds & temperature ${tag('MODEL')}</h3>
+ <dl class="kv">${WX.lv.slice().reverse().map(L=>`<dt><span class="sw" style="background:${L.spd>=180?'#ff3fd8':L.spd>=120?'#ff8c42':L.spd>=70?'#ffd166':'#9fe8ff'}"></span> ${(L.hm/1000).toFixed(1)} km · FL${String(Math.round(mFt(L.hm)/100)).padStart(3,'0')}</dt><dd>${n0(L.spd)} km/h from ${cmp(L.dir)} · ${Math.round(L.t)}°C · RH ${L.rh}%</dd>`).join('')}</dl>
+ <p class="note">Strongest: <b>${n0(jet.spd)} km/h at ${(jet.hm/1000).toFixed(1)} km</b>${jet.spd>=180?' — jet-stream core over PEI.':jet.spd>=120?' — jet stream nearby.':'.'}</p>
+ <h3>Derived from the model ${tag('DERIVED')}</h3>
+ <dl class="kv"><dt>Strongest wind shear</dt><dd>${maxSh.a?`${n0(maxSh.v)} km/h per km between ${(maxSh.a.hm/1000).toFixed(1)}–${(maxSh.b.hm/1000).toFixed(1)} km`:'—'}</dd>
+ <dt>Possible icing layers</dt><dd>${icing.length?icing.map(L=>(L.hm/1000).toFixed(1)+' km').join(', '):'None flagged'}</dd></dl>
+ <p class="note">Icing flag = temperature 0 to −20°C with humidity ≥80%. It is not an official icing or turbulence forecast. ${tag('UNAVAILABLE')} Official turbulence/icing forecasts (GFA, SIGMET) aren’t connected in this build.</p>
+ ${WGRID?.err?`<p class="note">${tag('UNAVAILABLE')} Wind grid: ${esc(WGRID.err)}</p>`:''}
+ ${ctl}
+ <p class="note">Wind particle motion is sped up 60×. Weather data: Open-Meteo (CC BY 4.0), ECCC MSC GeoMet, aviationweather.gov.</p>`;
+ bindWx();
+}
+function bindWx(){for(const i of $('t-wx').querySelectorAll('[data-wo]'))i.onchange=()=>{S.ov[i.dataset.wo]=i.checked;applyOverlays();buildWindParticles();if(['winds','jet'].includes(i.dataset.wo))loadWindGrid();renderWx()};
+ const s=$('wxLv');if(s)s.onchange=()=>{S.wxLevel=+s.value;save();loadWindGrid()}}
+
+// ================= history: recording, playback, stats =================
+let DB=null;const REC=[];const lastRec=new Map();
+function openDB(v){return new Promise((res,rej)=>{if(!('indexedDB' in window))return rej(new Error('IndexedDB unavailable'));const r=v?indexedDB.open('riverbank-skywatch',v):indexedDB.open('riverbank-skywatch');r.onupgradeneeded=()=>{if(!r.result.objectStoreNames.contains('obs')){const s=r.result.createObjectStore('obs',{autoIncrement:true});s.createIndex('t','t')}};r.onsuccess=()=>{const db=r.result;if(db.objectStoreNames.contains('obs'))return res(db);const nv=db.version+1;db.close();openDB(nv).then(res,rej)};r.onerror=()=>rej(r.error)})}
+const dbTx=(mode)=>DB.transaction('obs',mode).objectStore('obs');
+function dbRange(a,b,limit=400000){return new Promise(res=>{const rq=dbTx('readonly').index('t').getAll(IDBKeyRange.bound(a,b),limit);rq.onsuccess=()=>res(rq.result||[]);rq.onerror=()=>res([])})}
+function dbEdge(dir){return new Promise(res=>{const rq=dbTx('readonly').index('t').openCursor(null,dir);rq.onsuccess=e=>res(e.target.result?.value.t||null);rq.onerror=()=>res(null)})}
+function dbCount(){return new Promise(res=>{const rq=dbTx('readonly').count();rq.onsuccess=()=>res(rq.result);rq.onerror=()=>res(0)})}
+function dbPrune(before){return new Promise(res=>{const rq=dbTx('readwrite').index('t').openCursor(IDBKeyRange.upperBound(before));rq.onsuccess=e=>{const c=e.target.result;if(c){c.delete();c.continue()}else res()}})}
+setInterval(()=>{
+ if(!DB||!S.record){REC.length=0;return}const now=Date.now();const rows=[];
+ for(const T of new Set(REC.splice(0))){const d=T.d;if(d.sim||now-d.t>20000)continue;if(distKm(HOME.lat,HOME.lon,d.lat,d.lon)>Math.max(S.radius||100,30))continue;if(now-(lastRec.get(T.hex)||0)<19000)continue;lastRec.set(T.hex,now);
+  rows.push({t:d.t,hex:T.hex,cs:d.cs,lat:+d.lat.toFixed(5),lon:+d.lon.toFixed(5),alt:d.gnd?0:Math.round(d.alt),g:d.gnd?1:0,gs:Math.round(d.gs),trk:Math.round(d.trk),vr:Math.round(d.vr),ty:d.type,reg:d.reg,cat:d.cat,rt:ROUTES[d.cs]?.c||''})}
+ if(rows.length){const s=dbTx('readwrite');for(const r of rows)s.add(r)}
+},20000);
+const PB={on:false,from:0,to:0,t:0,play:false,speed:60,rows:[]};
+async function loadHistory(from,to){try{await loadHistory_(from,to)}catch(e){console.error(e);toast('Could not load history: '+(e.message||e));const h=$('histMsg');if(h)h.textContent='Could not load that range.'}}
+async function loadHistory_(from,to){
+ if(!DB){toast('History storage is not available in this browser.');return}
+ const hm=()=>$('histMsg')||{};hm().textContent='Loading…';const rows=await dbRange(from,to);PB.rows=rows;
+ for(const h of [...HIST.keys()])dropTrack(HIST,h);
+ for(const r of rows){let T=HIST.get(r.hex);if(!T){T=mkTrack(r.hex,'hist');HIST.set(r.hex,T)}T.pts.push([r.t,r.lat,r.lon,r.alt,r.gs,r.trk,r.vr]);T.meta=r}
+ for(const T of HIST.values()){T.pts.sort((a,b)=>a[0]-b[0]);const m=T.meta;T.d={hex:T.hex,cs:m.cs,reg:m.reg,type:m.ty,cat:m.cat,gnd:false,alt:0,gs:0,trk:0,vr:0,lat:null,lon:null,t:0};if(m.rt&&!ROUTES[m.cs])ROUTES[m.cs]={t:Date.now()-11*3600e3,c:m.rt}}
+ PB.from=from;PB.to=to;PB.t=from;PB.on=true;PB.play=false;$('pbLive').classList.remove('on');
+ hm().textContent=rows.length?`${n0(rows.length)} recorded positions, ${HIST.size} aircraft.`:'No recorded traffic in that range.';
+ renderStats(rows);setHeat(rows);updPB();renderList();if(S.ov.clouds||S.ov.winds)loadWx(from+(to-from)/2);
+}
+function stepPlayback(dt){
+ if(PB.play){PB.t+=dt*1000*PB.speed;if(PB.t>=PB.to){PB.t=PB.to;PB.play=false;$('pbPlay').textContent='▶'}}
+ for(const T of HIST.values()){const p=T.pts;if(!p.length||PB.t<p[0][0]-5000||PB.t>p[p.length-1][0]+30000){T.d.lat=null;continue}
+  let i=p.findIndex(q=>q[0]>=PB.t);if(i<0)i=p.length-1;const a=p[Math.max(0,i-1)],b=p[i];const f=b[0]===a[0]?1:clamp((PB.t-a[0])/(b[0]-a[0]),0,1);
+  const lat=a[1]+(b[1]-a[1])*f,lon=a[2]+(b[2]-a[2])*f,alt=a[3]+(b[3]-a[3])*f;const trk=b[5]??brgDeg(a[1],a[2],b[1],b[2]);
+  Object.assign(T.d,{lat,lon,alt,gs:b[4],trk,vr:b[6]||0,t:b[0],rx:b[0]});T.disp={lat,lon,alt,trk};T.status='HISTORICAL'}
+ PB.acc=(PB.acc||0)+dt;if(PB.acc>.5){PB.acc=0;updPB();for(const T of HIST.values())T.dirty=true;if(Math.random()<.3)renderList()}
+}
+function updPB(){$('pbTime').textContent=PB.on?dtStr(PB.t):'Live';if(PB.on)$('pbScrub').value=Math.round((PB.t-PB.from)/Math.max(1,PB.to-PB.from)*1000);updStatus()}
+function goLive(){PB.on=false;PB.play=false;for(const h of [...HIST.keys()])dropTrack(HIST,h);$('pbLive').classList.add('on');$('pbScrub').value=1000;$('pbPlay').textContent='▶';updPB();renderList();if(WX?.hist)loadWx()}
+$('pbLive').onclick=goLive;
+$('pbPlay').onclick=async()=>{if(!PB.on){await loadHistory(Date.now()-3600e3,Date.now());}PB.play=!PB.play;$('pbPlay').textContent=PB.play?'⏸':'▶'};
+$('pbBack').onclick=()=>{if(PB.on){PB.t=Math.max(PB.from,PB.t-300e3);updPB()}};$('pbFwd').onclick=()=>{if(PB.on){PB.t=Math.min(PB.to,PB.t+300e3);updPB()}};
+$('pbSpeed').onchange=e=>PB.speed=+e.target.value;
+$('pbScrub').oninput=async e=>{const v=+e.target.value;if(!PB.on){if(v>=1000)return;await loadHistory(Date.now()-3600e3,Date.now())}PB.t=PB.from+(PB.to-PB.from)*v/1000;updPB()};
+$('pbDate').onchange=e=>{const d=new Date(e.target.value+'T00:00');if(!isNaN(d))loadHistory(d.getTime(),d.getTime()+864e5)};
+function setHeat(rows){const step=Math.max(1,Math.ceil(rows.length/40000));const f=[];for(let i=0;i<rows.length;i+=step)f.push({type:'Feature',geometry:{type:'Point',coordinates:[rows[i].lon,rows[i].lat]}});map.getSource('heat')?.setData({type:'FeatureCollection',features:f})}
+async function renderHistTab(){
+ const first=DB?await dbEdge('next'):null,last=DB?await dbEdge('prev'):null,cnt=DB?await dbCount():0;
+ const P=[['Last hour',3600e3],['Last 6 hours',6*3600e3],['Last 24 hours',864e5],['Last 7 days',7*864e5],['Last 30 days',30*864e5],['Last 90 days',90*864e5],['Last year',365*864e5]];
+ $('t-hist').innerHTML=`<p>${tag(S.record?'LIVE':'UNAVAILABLE')} ${S.record?'Recording':'Not recording'} traffic within ${Math.max(S.radius||100,30)} km of home on this device while this page is open.</p>
+ <dl class="kv"><dt>Recorded since</dt><dd>${first?dtStr(first):'—'}</dd><dt>Latest</dt><dd>${last?dtStr(last):'—'}</dd><dt>Stored positions</dt><dd>${n0(cnt)}</dd></dl>
+ <h3>Replay a period</h3><div class="btns">${P.map(([n,ms])=>`<button data-p="${ms}" ${first&&Date.now()-ms<first?'title="Only partly recorded"':''}>${n}</button>`).join('')}</div>
+ <h3>Custom range</h3><div class="row"><input type="datetime-local" id="hFrom"><input type="datetime-local" id="hTo"><button id="hGo">Load</button></div>
+ <p class="note" id="histMsg">${first&&Date.now()-first<30*864e5?'Longer periods only include what this browser has recorded so far.':''}</p>
+ <label class="ck"><input type="checkbox" id="hHeat" ${S.ov.heat?'checked':''}> Traffic density heatmap (loaded range)</label>
+ <h3>Compare two days</h3><div class="row"><input type="date" id="cA"><input type="date" id="cB"><button id="cGo">Compare</button></div><div id="cmpOut"></div>
+ <h3>Storage</h3><div class="row"><label class="ck"><input type="checkbox" id="hRec" ${S.record?'checked':''}> Record traffic</label>
+ <select id="hRet">${[7,30,90,365].map(d=>`<option value="${d}" ${S.retention===d?'selected':''}>Keep ${d} days</option>`).join('')}</select></div>
+ <div class="row"><button id="hExp">Export JSON</button><label class="ck" style="padding:0"><span class="note">Import</span><input type="file" id="hImp" accept=".json" style="max-width:180px"></label><button id="hClr">Delete all history</button></div>
+ <p class="note">Older traffic from before you started recording isn’t fabricated. Paid sources (FlightAware AeroAPI, ADS-B Exchange, FR24 API) can fill earlier history — see README.</p>`;
+ for(const b of $('t-hist').querySelectorAll('[data-p]'))b.onclick=()=>loadHistory(Date.now()-+b.dataset.p,Date.now());
+ $('hGo').onclick=()=>{const a=new Date($('hFrom').value).getTime(),b=new Date($('hTo').value).getTime();if(a&&b&&b>a)loadHistory(a,b);else toast('Pick a start and end time.')};
+ $('hHeat').onchange=e=>{S.ov.heat=e.target.checked;applyOverlays()};
+ $('hRec').onchange=e=>{S.record=e.target.checked;save();renderHistTab()};$('hRet').onchange=e=>{S.retention=+e.target.value;save()};
+ $('hExp').onclick=async()=>{const rows=await dbRange(0,Date.now()+1e9);const b=new Blob([JSON.stringify(rows)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='skywatch-history-'+ymd(Date.now())+'.json';a.click()};
+ $('hImp').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const rows=JSON.parse(await f.text());const s=dbTx('readwrite');let n=0;for(const r of rows)if(r&&r.t&&r.hex&&r.lat!=null){const{...x}=r;s.add(x);n++}toast(`Imported ${n} positions.`);renderHistTab()}catch{toast('That file is not a SkyWatch history export.')}};
+ $('hClr').onclick=async()=>{if($('hClr').dataset.c!=='1'){$('hClr').dataset.c='1';$('hClr').textContent='Tap again to delete everything';return}await dbPrune(Date.now()+1e12);toast('History deleted.');renderHistTab()};
+ $('cGo').onclick=async()=>{const da=$('cA').value,db=$('cB').value;if(!da||!db)return;const sum=async d=>{const a=new Date(d+'T00:00').getTime();const r=await dbRange(a,a+864e5);const u=new Set(r.map(x=>x.hex));const alts=r.filter(x=>!x.g).map(x=>x.alt).sort((x,y)=>x-y);const rt={};for(const x of r)if(x.rt)rt[x.rt]=(rt[x.rt]||new Set()).add(x.hex);const top=Object.entries(rt).sort((x,y)=>y[1].size-x[1].size)[0];return{u:u.size,n:r.length,med:alts.length?alts[alts.length>>1]:null,top:top?top[0]:'—'}};
+  const[A,B]=await Promise.all([sum(da),sum(db)]);$('cmpOut').innerHTML=`<dl class="kv"><dt></dt><dd><b>${esc(da)}</b> · <b>${esc(db)}</b></dd><dt>Unique aircraft</dt><dd>${A.u} · ${B.u}</dd><dt>Median altitude</dt><dd>${A.med!=null?n0(A.med):'—'} · ${B.med!=null?n0(B.med):'—'} ft</dd><dt>Busiest route</dt><dd>${esc(A.top)} · ${esc(B.top)}</dd></dl>`};
+}
+function renderStats(rows){
+ if(!rows.length){$('t-stats').innerHTML='<p class="note">No recorded traffic in the loaded range.</p>';return}
+ const uniq=new Map();for(const r of rows)if(!uniq.has(r.hex))uniq.set(r.hex,r);
+ const byHour=new Array(24).fill(0).map(()=>new Set());for(const r of rows)byHour[new Date(r.t).getHours()].add(r.hex);
+ const mxH=Math.max(1,...byHour.map(s=>s.size));
+ const bandC={};for(const r of uniq.values()){const b=bandOf(r.alt,r.g);bandC[b.id]=(bandC[b.id]||0)+1}const mxB=Math.max(1,...Object.values(bandC));
+ const top=(key)=>{const m={};for(const r of uniq.values()){const k=key(r);if(k)m[k]=(m[k]||0)+1}return Object.entries(m).sort((a,b)=>b[1]-a[1]).slice(0,8)};
+ const rts=top(r=>r.rt?r.rt.replace(/-/g,' → '):''),tys=top(r=>r.ty),als=top(r=>airlineOf(r.cs));
+ const bar=(lbl,v,mx,c)=>`<div class="hb"><span>${esc(lbl)}</span><i style="width:${v/mx*100}%;${c?'background:'+c:''}"></i><span>${v}</span></div>`;
+ const alts=rows.filter(r=>!r.g).map(r=>r.alt).sort((a,b)=>a-b);
+ $('t-stats').innerHTML=`<p>${tag('HISTORICAL')} ${dtStr(PB.from)} → ${dtStr(PB.to)}</p>
+ <div class="big">${uniq.size} aircraft</div><p class="note">${n0(rows.length)} recorded positions · median altitude ${alts.length?n0(alts[alts.length>>1]):'—'} ft · highest ${alts.length?n0(alts[alts.length-1]):'—'} ft</p>
+ <h3>Aircraft per hour of day</h3>${byHour.map((s,h)=>s.size?bar(String(h).padStart(2,'0')+':00',s.size,mxH):'').join('')}
+ <h3>Altitude bands</h3>${BANDS.filter(b=>bandC[b.id]).map(b=>bar(b.name.replace(' ft',''),bandC[b.id],mxB,b.col)).join('')}
+ <h3>Most frequent routes</h3>${rts.length?rts.map(([k,v])=>bar(k,v,rts[0][1])).join(''):'<p class="note">No routes resolved for this range.</p>'}
+ <h3>Airlines</h3>${als.map(([k,v])=>bar(k,v,als[0][1])).join('')||'<p class="note">—</p>'}
+ <h3>Aircraft types</h3>${tys.map(([k,v])=>bar(k,v,tys[0][1])).join('')}
+ <p class="note">Turn on the density heatmap in History to see the common approach and departure corridors.</p>`;
+}
+
+// ================= GPS =================
+let gpsWatch=null,gpsMarker=null;
+function startGps(){
+ if(!navigator.geolocation){toast('This browser has no location service.');return}
+ if(gpsWatch!=null){map.easeTo({center:[GPS.lon,GPS.lat]});return}
+ gpsWatch=navigator.geolocation.watchPosition(p=>{const c=p.coords;GPS={lat:c.latitude,lon:c.longitude,acc:c.accuracy,hdg:c.heading,spd:c.speed,t:p.timestamp};
+  if(!gpsMarker){const el=document.createElement('div');el.innerHTML='<div style="width:18px;height:18px;border-radius:50%;background:#1a73e8;border:3px solid #fff;box-shadow:0 0 0 6px rgba(26,115,232,.25)"></div><div id="gpsCone" style="position:absolute;left:50%;top:50%;width:0;height:0;border-left:12px solid transparent;border-right:12px solid transparent;border-bottom:26px solid rgba(26,115,232,.45);transform-origin:50% 100%;translate:-50% -100%"></div>';el.style.position='relative';gpsMarker=new ML.Marker({element:el}).setLngLat([GPS.lon,GPS.lat]).addTo(map);map.easeTo({center:[GPS.lon,GPS.lat],zoom:Math.max(map.getZoom(),11)})}
+  gpsMarker.setLngLat([GPS.lon,GPS.lat]);const cone=document.getElementById('gpsCone');if(cone){cone.style.display=GPS.hdg!=null&&!isNaN(GPS.hdg)?'':'none';cone.style.rotate=(GPS.hdg||0)+'deg'}
+  $('bGps').classList.add('on');renderFollowBar();if(trackMode==='device')updateRings()},
+ e=>{toast('Location unavailable: '+e.message+(location.protocol==='file:'?' (iPhone needs the app hosted on https).':''));gpsWatch=null;if(trackMode==='device')setTrackMode('home')},{enableHighAccuracy:true,maximumAge:2000,timeout:20000});
+}
+
+// ================= Sky observer =================
+let ORI=null;
+function skyPos(T){const p=T.disp;const dkm=distKm(HOME.lat,HOME.lon,p.lat,p.lon);const hM=ftM(p.alt)-(HOME.elev||0)-(dkm*1000)**2/(2*6371000*1.15);
+ const el=deg(Math.atan2(hM,dkm*1000));return{az:brgDeg(HOME.lat,HOME.lon,p.lat,p.lon),el,d:dkm,slant:Math.hypot(dkm,hM/1000)}}
+function visEst(T,s){if(s.el<2)return['Near/below horizon — terrain and trees likely block it','t-unav'];
+ if(WX?.vis&&s.slant*1000>WX.vis*1.5)return['Beyond reported visibility','t-stale'];
+ if(WX?.low>=70&&ftM(T.disp.alt)>cloudBase())return['Probably above low cloud','t-stale'];
+ if(s.slant>60)return['Very distant — a speck or contrail at best','t-stale'];return['Possibly visible','t-live']}
+function renderObs(){
+ const list=[...LIVE.values()].filter(T=>T.vis&&!T.d.gnd).map(T=>({T,s:skyPos(T)})).filter(x=>x.s.el>-2).sort((a,b)=>b.s.el-a.s.el);
+ const head=ORI?.heading;
+ $('t-obs').innerHTML=`<p class="note">Where each aircraft is in your sky from home: compass bearing and angle above the horizon. Centre of the dial is straight up.</p>
+ <canvas class="fig" id="sky" style="height:300px"></canvas>
+ <div class="row"><button id="oPoint">${ORI?'Stop pointing mode':'Point my phone at the sky'}</button><button id="oView">Open home observer view</button></div>
+ ${ORI?`<p class="note">Phone facing ${n0(head)}° ${cmp(head)}, tilted ${n0(ORI.tilt)}° up. Aircraft within ±15° are highlighted. Compass sensors can be off by 10–20°.</p>`:''}
+ <h3>${list.length} aircraft above your horizon</h3>
+ ${list.slice(0,40).map(({T,s})=>{const v=visEst(T,s),c=cpa(T,HOME.lat,HOME.lon);return`<div class="fl" data-h="${esc(T.hex)}" style="--c:${bandOf(T.disp.alt).col}"><b>${esc(T.d.cs||T.hex)}</b><span class="r">${n0(s.az)}° ${cmp(s.az)} · ${s.el.toFixed(1)}° up</span><span>${s.d.toFixed(1)} km away (${s.slant.toFixed(1)} km line of sight) · heading ${cmp(T.disp.trk)}</span><span class="r">${c&&!c.away?'closest in '+Math.max(1,Math.round(c.min))+' min':'moving away'}</span><span style="grid-column:1/-1"><span class="tag ${v[1]}">${esc(v[0])}</span> <small class="note">(estimate)</small></span></div>`}).join('')||'<p class="note">No aircraft above the horizon right now.</p>'}
+ <p class="note">Limits: positions lag 1–20 s, phone compasses drift, and visibility estimates ignore local trees and buildings. Night: look for navigation lights.</p>`;
+ for(const el of $('t-obs').querySelectorAll('.fl'))el.onclick=()=>select(el.dataset.h);
+ $('oView').onclick=()=>setCam('observer');
+ $('oPoint').onclick=async()=>{if(ORI){removeEventListener('deviceorientation',onOri,true);ORI=null;renderObs();return}
+  try{if(typeof DeviceOrientationEvent!=='undefined'&&DeviceOrientationEvent.requestPermission){const r=await DeviceOrientationEvent.requestPermission();if(r!=='granted')throw new Error('denied')}addEventListener('deviceorientation',onOri,true);ORI={heading:0,tilt:0};toast('Hold the phone up and point the top edge at the sky.')}
+  catch(e){toast('Motion sensors unavailable here. On iPhone this needs the app hosted on https.')}};
+ drawSky(list);
+}
+function onOri(e){const h=e.webkitCompassHeading??(e.alpha!=null?(360-e.alpha)%360:null);if(h==null)return;ORI={heading:h,tilt:clamp((e.beta||0)-90+90,0,90)};}
+function drawSky(list){const cv=$('sky');if(!cv)return;const dpr=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;cv.width=w*dpr;cv.height=h*dpr;const g=cv.getContext('2d');g.scale(dpr,dpr);
+ const cx=w/2,cy=h/2,R=Math.min(w,h)/2-18,rot=ORI?-ORI.heading:0;g.strokeStyle='rgba(150,180,200,.4)';g.fillStyle='rgba(150,180,200,.8)';g.font='11px Inter,sans-serif';g.textAlign='center';
+ for(const e of [0,30,60]){g.beginPath();g.arc(cx,cy,R*(90-e)/90,0,7);g.stroke()}
+ for(const [a,t] of [[0,'N'],[90,'E'],[180,'S'],[270,'W']]){const r=rad(a+rot);g.fillText(t,cx+Math.sin(r)*(R+10),cy-Math.cos(r)*(R+10)+4)}
+ if(ORI){const r=rad(0);g.strokeStyle='#ffd23f';g.beginPath();g.moveTo(cx,cy);g.lineTo(cx+Math.sin(r)*R,cy-Math.cos(r)*R);g.stroke()}
+ for(const {T,s} of list){const r=rad(s.az+rot),rr=R*(90-Math.max(0,s.el))/90;const x=cx+Math.sin(r)*rr,y=cy-Math.cos(r)*rr;
+  const hot=ORI&&Math.abs(((s.az-ORI.heading+540)%360)-180)<15;g.fillStyle=bandOf(T.disp.alt).col;g.beginPath();g.arc(x,y,hot||T.hex===sel?6:4,0,7);g.fill();g.fillStyle='#fff';g.fillText(T.d.cs||'',x,y-8)}}
+setInterval(()=>{if($('t-obs').classList.contains('on'))renderObs()},3000);
+
+// ================= Alerts =================
+const ALOG=new Map();
+function fire(key,msg){const now=Date.now();if(now-(ALOG.get(key)||0)<15*60e3)return;ALOG.set(key,now);toast('✈ '+msg);
+ if(S.alerts.notify&&'Notification' in window&&Notification.permission==='granted'){try{new Notification('SkyWatch',{body:msg})}catch{}}}
+const prevInside=new Set();
+function checkAlerts(){
+ const A=S.alerts;const al=A.airlines.split(',').map(s=>s.trim().toUpperCase()).filter(Boolean),ty=A.types.split(',').map(s=>s.trim().toUpperCase()).filter(Boolean);let n=0;
+ for(const T of LIVE.values()){const d=T.d;if(d.lat==null||d.gnd)continue;const dk=distKm(HOME.lat,HOME.lon,d.lat,d.lon);const inside=S.radius===0||dk<=S.radius;if(inside)n++;const nm=d.cs||d.reg||T.hex;const pre=d.sim?'[SIMULATED] ':'';
+  if(A.enter&&inside&&!prevInside.has(T.hex))fire('e'+T.hex,`${pre}${nm} entered your ${S.radius} km radius`);
+  inside?prevInside.add(T.hex):prevInside.delete(T.hex);
+  if(A.overhead&&dk<2.5)fire('o'+T.hex,`${pre}${nm} is overhead — ${n0(d.alt)} ft`);
+  if(A.low&&inside&&d.alt<1500&&d.alt>0)fire('l'+T.hex,`${pre}Low aircraft ${nm} at ${n0(d.alt)} ft, ${dk.toFixed(1)} km away`);
+  if(A.heli&&inside&&kindOf(d)==='heli')fire('h'+T.hex,`${pre}Helicopter ${nm} ${dk.toFixed(1)} km away`);
+  if(inside&&al.includes((d.cs||'').slice(0,3)))fire('a'+T.hex,`${pre}${airlineOf(d.cs)||d.cs.slice(0,3)} flight ${nm} nearby`);
+  if(inside&&ty.includes((d.type||'').toUpperCase()))fire('t'+T.hex,`${pre}${d.type} ${nm} nearby`);
+  if(A.favs&&S.favs.includes(T.hex))fire('f'+T.hex,`${pre}Favourite ${nm} is in range`);}
+ if(A.high&&n>=A.highN)fire('high',`Busy sky: ${n} aircraft in your radius`);
+}
+function renderAlerts(){
+ const A=S.alerts;$('t-alerts').innerHTML=`<p class="note">Alerts appear here in the app${'Notification' in window?' and, if allowed, as system notifications':''}. They only work while this page is open — a closed browser can’t watch the sky. Background alerts would need a small always-on server (see README).</p>
+ ${[['enter','Aircraft entering my radius'],['overhead','Aircraft passing overhead (within 2.5 km)'],['low','Low aircraft (below 1,500 ft)'],['heli','Helicopters'],['favs','Favourite aircraft (☆ on the aircraft panel)'],['high','Unusually busy sky']].map(([k,n])=>`<label class="ck"><input type="checkbox" data-al="${k}" ${A[k]?'checked':''}> ${n}</label>`).join('')}
+ <div class="row"><span class="note">Busy threshold</span><input type="number" id="alN" min="3" max="200" value="${A.highN}" style="width:90px"></div>
+ <h3>Airlines (ICAO codes, comma-separated)</h3><input type="text" id="alA" value="${esc(A.airlines)}" placeholder="ACA, WJA, POE" style="width:100%">
+ <h3>Aircraft types (ICAO, comma-separated)</h3><input type="text" id="alT" value="${esc(A.types)}" placeholder="B77W, A388, C17" style="width:100%">
+ <h3>System notifications</h3><div class="row"><button id="alNot">${'Notification' in window?(Notification.permission==='granted'?(A.notify?'Turn off system notifications':'Turn on system notifications'):'Allow system notifications'):'Not supported here'}</button></div>
+ <p class="note">Favourites: ${S.favs.length?S.favs.map(h=>esc(h.toUpperCase())).join(', '):'none yet'}.</p>`;
+ for(const i of $('t-alerts').querySelectorAll('[data-al]'))i.onchange=()=>{A[i.dataset.al]=i.checked;save()};
+ $('alN').onchange=e=>{A.highN=+e.target.value||15;save()};$('alA').onchange=e=>{A.airlines=e.target.value;save()};$('alT').onchange=e=>{A.types=e.target.value;save()};
+ $('alNot').onclick=async()=>{if(!('Notification' in window))return;if(Notification.permission!=='granted'){const r=await Notification.requestPermission();A.notify=r==='granted'}else A.notify=!A.notify;save();renderAlerts()};
+}
+
+// ================= ground info while following =================
+let GI={},giBusy=false,giT=0;const renderGroundSoon=()=>{giT=0};
+async function updGround(){
+ const T=selT();const on=T&&T.disp&&(CAM.eye&&CAM.mode!=='observer'||trackMode==='aircraft'&&FOLLOW.on);$('ground').classList.toggle('on',!!on);if(!on)return;
+ const p=T.disp;const now=Date.now();
+ if(!giBusy&&(now-giT>15000||!GI.lat||distKm(GI.lat,GI.lon,p.lat,p.lon)>3)){giBusy=true;giT=now;const la=p.lat,lo=p.lon;
+  const[rg,el]=await Promise.allSettled([getJSON(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${la}&longitude=${lo}&localityLanguage=en`),getJSON(`https://api.open-meteo.com/v1/elevation?latitude=${la}&longitude=${lo}`)]);
+  GI={lat:la,lon:lo,place:rg.status==='fulfilled'?[rg.value.locality||rg.value.city,rg.value.principalSubdivision,rg.value.countryName].filter(Boolean).join(', '):null,town:rg.status==='fulfilled'?rg.value.city||rg.value.locality:null,elev:el.status==='fulfilled'?el.value.elevation?.[0]:null};giBusy=false}
+ const ap=AIRPORTS.map(a=>({a,d:distKm(p.lat,p.lon,a[2],a[3])})).sort((x,y)=>x.d-y.d)[0];
+ const terr=S.ov.terrain?map.queryTerrainElevation([p.lon,p.lat]):null;const ge=GI.elev??terr;const agl=ge!=null&&!T.d.gnd?ftM(p.alt)-ge:null;
+ $('ground').innerHTML=`<b>Below ${esc(T.d.cs||T.hex)}</b><span class="ph" style="display:none"> · ${esc(GI.place||'…')} · ${agl!=null?'≈'+n0(agl)+' m above ground':''} · ${esc(ap.a[0])} ${ap.d.toFixed(0)} km</span>
+ <dl class="kv" style="font-size:12px"><dt>Over</dt><dd>${esc(GI.place||'Looking up…')}</dd><dt>Nearest town</dt><dd>${esc(GI.town||'—')}</dd>
+ <dt>Nearest airport</dt><dd>${esc(ap.a[0])} ${esc(ap.a[1])} · ${ap.d.toFixed(0)} km</dd>
+ <dt>Altitude</dt><dd>${n0(p.alt)} ft · ${n0(ftM(p.alt))} m</dd><dt>Ground elevation</dt><dd>${ge!=null?n0(ge)+' m':'—'}</dd>
+ <dt>Height above ground ${tag('ESTIMATED')}</dt><dd>${agl!=null?n0(agl)+' m · '+n0(mFt(agl))+' ft':'—'}</dd>
+ <dt>Ground speed</dt><dd>${n0(T.d.gs)} km/h</dd><dt>Direction</dt><dd>${n0(p.trk)}° ${cmp(p.trk)}</dd></dl>
+ <p class="note" style="margin:0">Barometric altitude vs. ground elevation (±60 m). Place names: BigDataCloud; elevation: Open-Meteo.</p>`;
+}
+setInterval(updGround,2000);
+
+// ================= Settings =================
+function renderSettings(){
+ $('t-set').innerHTML=`<h3>Tracking radius</h3><div class="btns">${RADII.map(r=>`<button data-r="${r}" class="${S.radius===r?'on':''}">${r?r+' km':'Unlimited'}</button>`).join('')}</div>
+ <p class="note">“Unlimited” follows the map centre (feeds return up to about 460 km).</p>
+ <h3>Home location</h3><p class="note">Source: ${esc(HOME.src)}. Your home is saved only in this browser on this device — it is never part of the public page.</p>
+ <div class="row"><input type="number" step="0.000001" id="hLat" value="${HOME.lat}" style="width:140px" aria-label="Home latitude"><input type="number" step="0.000001" id="hLon" value="${HOME.lon}" style="width:140px" aria-label="Home longitude"></div>
+ <div class="row"><button id="hSave">Save coordinates</button><button id="hCentre">Set home to map centre</button><button id="hReset">Reset</button></div>
+ <h3>Appearance</h3><div class="row"><button id="thBtn">${S.theme==='dark'?'Switch to light mode':'Switch to dark mode'}</button><label class="ck"><input type="checkbox" id="sLbl" ${S.labels?'checked':''}> Aircraft labels</label></div>
+ <h3>Data</h3><div class="row"><span class="note">Update every</span><select id="sPoll">${[3,5,10,15].map(s=>`<option value="${s}" ${S.poll===s?'selected':''}>${s} s</option>`).join('')}</select></div>
+ <label class="ck"><input type="checkbox" id="sSim" ${S.sim?'checked':''}> Practice traffic — adds clearly labelled <span class="tag t-sim">SIMULATED</span> aircraft (never recorded)</label>
+ <p class="note">Feeds, in order: adsb.lol → airplanes.live → adsb.fi (free, non-commercial, unfiltered ADS-B/MLAT from volunteer receivers). Coverage over the Gulf of St. Lawrence and open Atlantic is patchy, and no feed sees every aircraft.</p>
+ <h3>About</h3><p class="note">Recreational visualisation — not a certified aviation navigation system. Map data © OpenStreetMap contributors, OpenFreeMap, CARTO, Esri and partners; terrain AWS Terrain Tiles; weather Open-Meteo (CC BY 4.0), ECCC MSC GeoMet (Open Government Licence – Canada), aviationweather.gov.</p>`;
+ for(const b of $('t-set').querySelectorAll('[data-r]'))b.onclick=()=>{S.radius=+b.dataset.r;save();updateRings();renderSettings();renderList();if(!CAM.eye&&!FOLLOW.on&&S.radius)fitRadius(map.getPitch(),map.getBearing());poll()};
+ const setHome=(lat,lon,src)=>{if(!(Math.abs(lat)<=90&&Math.abs(lon)<=180))return toast('Those coordinates are not valid.');HOME={lat,lon,elev:HOME.elev,src};delete HOME.unset;store.set('sw-home',HOME);updateRings();renderSettings();toast('Home updated.')};
+ $('hSave').onclick=()=>setHome(+$('hLat').value,+$('hLon').value,'Entered manually');
+ $('hCentre').onclick=()=>{const c=map.getCenter();setHome(+c.lat.toFixed(6),+c.lng.toFixed(6),'Set from map centre')};
+ $('hReset').onclick=()=>{HOME={...DEFAULT_HOME};store.set('sw-home',HOME);updateRings();renderSettings()};
+ $('thBtn').onclick=()=>{S.theme=S.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=S.theme;save();setBase(S.base);renderSettings()};
+ $('sLbl').onchange=e=>{S.labels=e.target.checked;save()};$('sPoll').onchange=e=>{S.poll=+e.target.value;save();restartPoll()};
+ $('sSim').onchange=e=>{S.sim=e.target.checked;if(!S.sim)simAc=null;save();poll()};
+}
+
+// ================= layer sheet =================
+const OV_TILES=[['places','Community names','linear-gradient(#cfe8f5,#cfe8f5)'],['roads','Roads & highways','linear-gradient(135deg,#eee 45%,#ffb347 45% 55%,#eee 55%)'],['roadnames','Road names & numbers','linear-gradient(135deg,#eee 45%,#ffd27a 45% 55%,#eee 55%)'],['bld','Buildings','linear-gradient(#d8cfc4,#bfb5a8)'],['bld3d','Raised 3D buildings','linear-gradient(160deg,#eee 40%,#aaa 40% 70%,#ddd 70%)'],['airports','Airports','radial-gradient(circle,#2ec4ff 0 18%,#dfefff 20%)'],['runways','Runways & taxiways','linear-gradient(90deg,#666 40%,#eee 40% 60%,#666 60%)'],['terrain','3D terrain elevation','linear-gradient(160deg,#7a8f6a,#c9d3b8)'],['hill','Hillshade relief','linear-gradient(135deg,#999,#eee)'],['rings','Radius rings','repeating-radial-gradient(circle,#fff 0 1px,#334 2px 12px)'],['trails','Aircraft trails','linear-gradient(135deg,#123 45%,#2fb8ff 45% 52%,#123 52%)'],['heat','Historical density heatmap','radial-gradient(circle,#ff4d6d,#ffd166 30%,#2fe0d2 55%,#123 75%)'],['radar','Rain radar','radial-gradient(circle at 40% 50%,#3c3 0 15%,#ff0 25%,#234 45%)'],['snow','Snow radar','radial-gradient(circle at 50% 50%,#9cf 0 20%,#fff 30%,#234 50%)'],['lightning','Lightning','linear-gradient(135deg,#123 40%,#ffd23f 40% 48%,#123 48%)'],['clouds','Clouds (3D)','radial-gradient(circle at 40% 40%,#fff 0 25%,#9ab 60%)'],['winds','Wind currents','repeating-linear-gradient(30deg,#9fe8ff 0 2px,#123 2px 12px)'],['jet','Jet stream','repeating-linear-gradient(30deg,#ff3fd8 0 3px,#123 3px 12px)'],['fires','Wildfires','radial-gradient(circle,#ff3b1f 0 25%,#ffb347 35%,#333 60%)'],
+ ['_traffic','Road traffic','linear-gradient(90deg,#3c3,#fc0,#e33)','Needs Google/TomTom traffic key'],['_parcels','Property boundaries','linear-gradient(#fff,#fff)','PEI parcel data not connected'],['_airspace','Airspace boundaries','linear-gradient(#cbe,#cbe)','Needs OpenAIP key'],['_aq','Air quality map','linear-gradient(#7c7,#7c7)','Value shown in Weather tab'],['_sv','Street-level imagery','linear-gradient(#fc3,#fc3)','Opens Google Street View']];
+function renderSheet(){
+ $('baseTiles').innerHTML=Object.entries(BASES).map(([k,b])=>`<button class="tile${S.base===k?' on':''}${b.na?' na':''}" data-b="${k}" ${b.na?'aria-disabled="true"':''}><span class="th" style="background:${b.th}"></span>${esc(b.name)}${b.na?`<small>${esc(b.na)}</small>`:''}</button>`).join('');
+ $('ovTiles').innerHTML=OV_TILES.map(([k,n,th,na])=>`<button class="tile${S.ov[k]?' on':''}${na&&k!=='_sv'?' na':''}" data-o="${k}"><span class="th" style="background:${th}"></span>${esc(n)}${na?`<small>${esc(na)}</small>`:OVST[k]&&OVST[k]!=='OK'?`<small>${esc(OVST[k]==='LOADING'?'Loading…':'Unavailable now')}</small>`:''}</button>`).join('');
+ $('opRows').innerHTML=[['base','Base map',S.baseOp],...['radar','snow','lightning','fires','hill','clouds'].filter(k=>S.ov[k]||k==='hill'&&BASES[S.base]?.hill).map(k=>[k,OV_TILES.find(t=>t[0]===k)?.[1]||k,S.op[k]])].map(([k,n,v])=>`<div class="opr"><span>${esc(n)}</span><input type="range" min="0" max="1" step="0.05" value="${v}" data-op="${k}"><span>${Math.round(v*100)}%</span></div>`).join('');
+ for(const b of $('baseTiles').querySelectorAll('[data-b]'))b.onclick=()=>{if(BASES[b.dataset.b].na){toast(BASES[b.dataset.b].na);return}prevBase=null;setBase(b.dataset.b);renderSheet()};
+ for(const b of $('ovTiles').querySelectorAll('[data-o]'))b.onclick=()=>{const k=b.dataset.o;
+  if(k==='_sv'){const c=map.getCenter();window.open(`https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${c.lat.toFixed(6)},${c.lng.toFixed(6)}`,'_blank','noopener');return}
+  if(k.startsWith('_')){toast(OV_TILES.find(t=>t[0]===k)[3]);return}
+  S.ov[k]=!S.ov[k];if(k==='bld3d'&&S.ov[k])S.ov.bld=true;applyOverlays();if(['winds','jet','particles'].includes(k)){buildWindParticles();loadWindGrid()}if(k==='trails')for(const T of allTracks())T.dirty=true;if(k==='heat'&&S.ov.heat&&!PB.rows.length)toast('Load a period in History to fill the heatmap.');renderWx()};
+ for(const i of $('opRows').querySelectorAll('[data-op]'))i.oninput=()=>{const k=i.dataset.op,v=+i.value;i.nextElementSibling.textContent=Math.round(v*100)+'%';
+  if(k==='base'){S.baseOp=v;for(const id of baseLayerIds)map.setPaintProperty(id,'raster-opacity',v*(id.includes('radar')?.35:1))}else{S.op[k]=v;if(k==='clouds')buildClouds();else if(k==='hill')map.setPaintProperty('hill','hillshade-exaggeration',v);else if(map.getLayer('ov-'+k))map.setPaintProperty('ov-'+k,'raster-opacity',v)}save()};
+}
+$('bLayers').onclick=()=>{renderSheet();$('sheet').classList.add('on')};$('sheetX').onclick=()=>$('sheet').classList.remove('on');
+$('sheet').onclick=e=>{if(e.target.id==='sheet')$('sheet').classList.remove('on')};
+function renderCamMenu(){$('camMenu').innerHTML=CAMS.map(([k,n,dsc,needs])=>`<button data-c="${k}" class="${CAM.mode===k?'on':''}" style="display:block;width:100%;text-align:left;margin:3px 0;border-radius:10px"><b>${esc(n)}</b><br><small style="opacity:.75">${esc(dsc)}${needs?' · needs a selected aircraft':''}</small></button>`).join('');
+ for(const b of $('camMenu').querySelectorAll('[data-c]'))b.onclick=()=>{$('camMenu').style.display='none';setCam(b.dataset.c)}}
+$('bCam').onclick=()=>{renderCamMenu();const m=$('camMenu');m.style.display=m.style.display==='block'?'none':'block'};
+$('bZin').onclick=()=>CAM.eye?CH.dist=Math.max(60,CH.dist*.8):map.zoomIn();$('bZout').onclick=()=>CAM.eye?CH.dist=Math.min(20000,CH.dist*1.25):map.zoomOut();
+$('bCompass').onclick=()=>{if(S.headingUp){S.headingUp=false;save();renderFollowBar()}map.easeTo({bearing:0,duration:500})};
+$('b3d').onclick=()=>{if(CAM.eye)setCam('airspace');const to=map.getPitch()>5?0:58;map.easeTo({pitch:to,duration:700});$('b3d').textContent=to?'2D':'3D'};
+$('bHome').onclick=()=>{select(null);stopFollow();setTrackMode('home');setCam('airspace')};
+$('bGps').onclick=()=>{if(GPS&&trackMode!=='device'){setTrackMode('device')}else startGps()};
+$('bFull').onclick=()=>{const d=document;if(d.fullscreenElement)d.exitFullscreen?.();else(d.documentElement.requestFullscreen?.()||Promise.reject()).catch(()=>toast('Full screen isn’t available here (iPhone Safari: Share → Add to Home Screen).'))};
+$('bFollow').onclick=()=>FOLLOW.on&&trackMode==='aircraft'?stopFollow():startFollow();
+
+// ================= tabs & misc UI =================
+function showTab(t){for(const b of $('tabs').querySelectorAll('[data-t]'))b.classList.toggle('on',b.dataset.t===t);for(const s of document.querySelectorAll('.tab'))s.classList.toggle('on',s.id==='t-'+t);$('panel').classList.remove('min');document.body.classList.remove('pmin');
+ if(t==='alt')renderAlt();if(t==='wx')renderWx();if(t==='hist')renderHistTab();if(t==='obs')renderObs();if(t==='alerts')renderAlerts();if(t==='set')renderSettings()}
+for(const b of $('tabs').querySelectorAll('[data-t]'))b.onclick=()=>showTab(b.dataset.t);
+$('bMin').onclick=()=>{const m=$('panel').classList.toggle('min');document.body.classList.toggle('pmin',m);$('bMin').textContent=m?'▴':'▾'};
+setInterval(()=>{const d=new Date();$('clock').innerHTML=`${d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})} local<br>${d.toISOString().slice(11,19)} UTC`},1000);
+addEventListener('keydown',e=>{if(e.target.tagName==='INPUT')return;if(e.key==='Escape'){if(CAM.eye)setCam('airspace');else select(null)}if(e.key==='f')startFollow()});
+let pollT=null;function restartPoll(){clearInterval(pollT);pollT=setInterval(poll,S.poll*1000)}
+setInterval(()=>{if(selT())renderSel();updStatus()},3000);
+
+// ================= start =================
+map.on('load',async()=>{
+ mapReady=true;map.addImage('arrow',arrowImage(),{sdf:true});
+ map.getSource('apts').setData({type:'FeatureCollection',features:AIRPORTS.map(a=>({type:'Feature',properties:{t:a[0]+' '+a[1]},geometry:{type:'Point',coordinates:[a[3],a[2]]}}))});
+ setBase(S.base);applyOverlays();updateRings();map.addLayer(layer3d);
+ renderSel();renderList();renderRuler();setCam('airspace');
+ try{DB=await openDB();window.__swDB=true;const cut=Date.now()-S.retention*864e5;dbPrune(cut)}catch(e){DB=null}
+ poll();restartPoll();loadWx();setInterval(()=>{if(!PB.on)loadWx()},15*60e3);loadWindGrid();setInterval(loadWindGrid,30*60e3);
+ map.on('moveend',()=>{if((S.ov.winds||S.ov.jet)&&WGRID&&!WGRID.err&&distKm(WGRID.c[0],WGRID.c[1],map.getCenter().lat,map.getCenter().lng)>120)loadWindGrid();if(trackMode==='free'||S.radius===0)updateRings()});
+ requestAnimationFrame(frame);
+});
+if(HOME.unset)setTimeout(()=>toast('First time: pan the map onto your house, then Settings → “Set home to map centre”. Saved only on this device.'),4000);
+window.__sw={S,LIVE,HIST,select,setCam,startFollow,PB,loadHistory,CAM,FS};
+}
+</script>
+</body>
+</html>
